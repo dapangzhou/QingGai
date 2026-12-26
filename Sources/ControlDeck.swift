@@ -96,9 +96,13 @@ struct DeckStatus: Equatable {
         case .preview: return 486
         case .main:
             if status.phase != nil { return 264 }
-            return 431 + (expanded ? 142 : 0) + (plan.choice == .fixed ? 40 : 0)
-                + (status.available || status.pending ? 47 : 0) + (hint.isEmpty ? 0 : 38)
-                + (status.failure.isEmpty ? 0 : 66)
+            var height: Double = 431
+            if expanded { height += 142 }
+            if plan.choice == .fixed { height += 40 }
+            if status.available || status.pending { height += 47 }
+            if !hint.isEmpty { height += 38 }
+            if !status.failure.isEmpty { height += 66 }
+            return height
         }
     }
     func relayout() {
