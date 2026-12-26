@@ -1,0 +1,744 @@
+import Cocoa
+import SwiftUI
+import ServiceManagement
+
+#if !QINGGAI_TEST
+    @main
+#endif
+@MainActor final class QingGai: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    static func main() {
+        if CommandLine.arguments.contains("--verify-context") {
+            Task {
+                do {
+                    let test = [Turn(user: "我想用 18 天读完《小王子》，每天有 45 分钟。", assistant: "可以按章节安排阅读。")]
+                    let draft = "结合刚才的书名、天数和每天的时长，帮我整理阅读计划。"
+                    let context = ContextRules.prepare(test, draft: draft, scope: .five)
+                    let answer = try await Engine.rewrite(draft, style: .smart, history: context)
+                    guard ["小王子", "18", "45"].allSatisfy({ answer.contains($0) }) else {
+                        throw Problem("测试背景未完全保留")
+                    }
+                    print("PASS", Engine.model, answer.count, "characters"); exit(0)
+                } catch { print("FAIL", error.localizedDescription); exit(1) }
+            }
+            RunLoop.main.run(); return
+        }
+        if CommandLine.arguments.contains("--verify-engine") {
+            Task {
+                do {
+                    let start = Date()
+                    let sample = "帮我比较跑步和游泳，整理成表格。"
+                    let answer = try await Engine.rewrite(
+                        sample, style: .smart,
+                        speed: CommandLine.arguments.contains("--deep") ? .deep : .smart)
+                    guard answer.contains("游泳"), answer.contains("表格"), answer != sample else {
+                        throw Problem("抽检未通过")
+                    }
+                    print(
+                        "PASS", Engine.model, Int(Date().timeIntervalSince(start) * 1000), "ms", answer.count,
+                        "characters")
+                    exit(0)
+                } catch { print("FAIL", error.localizedDescription); exit(1) }
+            }
+            RunLoop.main.run(); return
+        }
+        if CommandLine.arguments.contains("--import-opencode") {
+            do { try Vault.importGo(); print("Keychain round-trip OK") } catch {
+                print(error.localizedDescription); exit(1)
+            }
+            return
+        }
+        if let id = Bundle.main.bundleIdentifier,
+            NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: {
+                $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            })
+        {
+            return
+        }
+        let app = NSApplication.shared
+        let delegate = QingGai()
+        app.setActivationPolicy(.accessory)
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { app.run() }
+    }
+    let hot = Hotkey()
+    let ui = Floating()
+    let passive = PassiveComposer()
+    lazy var deck = ControlDeck(self)
+    var chosenOptions = RunOptions.current
+    var retryPlan: RunOptions?
+    var retryStamp: ThreadStamp?
+    var ownerStamp: ThreadStamp?
+    var activeStamp: ThreadStamp?
+    var placements = 0
+    var browsing = false
+    let menu = NSMenu()
+    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    var timer: Timer?
+    var contextStatus = "待优化"
+    var lastTurns = 0
+    var contextState = "idle"
+    var stage: Phase = .idle
+    var started = 0.0, finished = 0.0, verifiedAt = 0.0
+    var delta = ""
+    var localOnly = false, retried = false
+    var retryField: Composer?
+    var retryValue: String?
+    var running: Task<Void, Never>?
+    var ticket: UUID?
+    var origin: (Composer, String)?
+    var versions = Versions()
+    var stack = [UUID]()
+    var lastValue: String?
+    var owner: Composer?
+    var pending: (field: Composer, revision: Revision, why: [String])?
+    var chosenStyle = Style.smart, chosenSpeed = Speed.smart
+    var preferences: NSWindow?
+    var comparing = false
+    var previous: Revision? {
+        guard let id = stack.last else { return nil }
+        return versions.items.first { $0.id == id }
+    }
+    func clearEdits() {
+        verifiedAt = 0; ownerStamp = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
+        pending = nil; lastSession = nil; noteUntil = .distantPast
+    }
+    var note = "", noteUntil = Date.distantPast
+    var hasPermission = false, writing = false, serviceActive = false
+    var lastState = "", lastEvent = "ready", checkTime = Date.distantPast
+    var hideBall: Bool { UserDefaults.standard.bool(forKey: "hideBall") }
+    var paused = false
+    var keepResult: Bool { UserDefaults.standard.bool(forKey: "review") }
+    var lastSession: (field: Composer, id: UUID)?
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
+        status.button?.toolTip = "轻改 3.6.1 · 优化 ChatGPT 提示词"
+        menu.delegate = self; status.menu = menu
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+        ui.didPlace = { [weak self] in self?.placements += 1 }
+        ui.badge.toolsChanged = { [weak self] open in
+            guard let self else { return }; self.hot.escape(open || self.deck.open)
+        }
+        ui.badge.action = { [weak self] action in
+            guard let self else { return }
+            if self.deck.open { self.deck.close(); return }
+            if action == .stop {
+                if self.running != nil && self.stage.canStop && !self.writing
+                    && Timing.now - self.started >= 0.35
+                {
+                    self.cancel("cancelled"); self.message("已取消，原稿保留", 1.9); self.tick()
+                }
+                return
+            }
+            guard self.running == nil, !self.writing else { return }
+            if self.browsing {
+                // The first click while browsing is only a request to focus the visible field.
+                if let old = self.ui.lastAvailable, let visible = self.passive.visible(),
+                    old.identical(to: visible)
+                {
+                    _ = AXUIElementSetAttributeValue(
+                        visible.field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                }
+                self.lastEvent = "focus-editor"; self.message("已尝试定位输入框", 1.4)
+                self.tick(); return
+            }
+            guard let target = self.ui.lastAvailable, let live = Composer.active(), target.identical(to: live)
+            else { self.tick(); return }
+            let flags = NSEvent.modifierFlags
+            if [.optimize, .focus, .undo, .verify].contains(action) && flags.contains(.option) {
+                self.trigger(previewOnly: true); return
+            }
+            if [.optimize, .undo, .verify].contains(action) && flags.contains(.shift) {
+                self.trigger(draftOnly: true); return
+            }
+            switch action {
+            case .focus:
+                self.lastEvent = "empty"; self.message("先输入草稿，再点星光", 1.6); self.tick()
+            case .undo: self.undo()
+            case .compare, .verify: self.compare()
+            case .retry: self.retryFailure()
+            case .optimize, .again: self.trigger()
+            case .preview: self.trigger(previewOnly: true)
+            case .draft: self.trigger(draftOnly: true)
+            default: break
+            }
+        }
+        ui.badge.options = { [weak self] in self?.deck.toggle() }
+        hot.onTap = { [weak self] key in
+            if let app = self, app.deck.open {
+                switch key {
+                case 4: app.deck.escape()
+                case 2: app.deck.undo()
+                case 3: app.deck.compare()
+                case 1: app.deck.execute()
+                default: break
+                }
+                return
+            }
+            if key == 4 { self?.ui.badge.dismiss(animated: true); return }
+            if key == 2 { self?.undo() } else if key == 3 { self?.compare() } else { self?.trigger() }
+        }
+        let main = NSMenu()
+        let edit = NSMenu(title: "编辑")
+        for (title, action, key) in [
+            ("撤销", "undo:", "z"), ("剪切", "cut:", "x"), ("复制", "copy:", "c"), ("粘贴", "paste:", "v"),
+            ("全选", "selectAll:", "a"),
+        ] {
+            edit.addItem(withTitle: title, action: NSSelectorFromString(action), keyEquivalent: key)
+        }
+        main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "轻改")
+        main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
+        NSApp.mainMenu = main
+        hasPermission = ChatAccess.allowed()
+        if !hasPermission && !UserDefaults.standard.bool(forKey: "askedAX3") {
+            UserDefaults.standard.set(true, forKey: "askedAX3")
+            askPermission()
+        }
+        let t = Timer(
+            timeInterval: 0.28, target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        RunLoop.main.add(t, forMode: .common); t.tolerance = 0.06; timer = t
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activated(_:)), name: NSWorkspace.didActivateApplicationNotification,
+            object: nil)
+        tick()
+    }
+    func applicationWillTerminate(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        hot.set(false); running?.cancel(); timer?.invalidate(); lastEvent = "quit"; diagnose(false)
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !ChatAccess.allowed() { askPermission() } else { settings() }
+        return false
+    }
+    func diagnose(_ ready: Bool) {
+        let value =
+            "version=3.6.1\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+        if value == lastState { return }; lastState = value
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            "Library/Application Support/QingGai")
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? Data(value.utf8).write(to: dir.appendingPathComponent("status.txt"), options: .atomic)
+    }
+    @objc func activated(_ note: Notification) { tick() }
+    @objc func tick() {
+        if Date().timeIntervalSince(checkTime) > 1.5 {
+            let was = hasPermission; hasPermission = ChatAccess.allowed(); checkTime = Date()
+            if was != hasPermission { lastEvent = hasPermission ? "permission-granted" : "permission-needed" }
+        }
+        versions.trim()
+        stack.removeAll { id in !versions.items.contains { $0.id == id } }
+        if let p = pending, Date().timeIntervalSince(p.revision.at) >= 600 { pending = nil }
+        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil }
+        let front = Composer.app != nil && !paused && !serviceActive
+        hot.set(front && !serviceActive && !comparing && hasPermission)
+        if !front || comparing || !hasPermission { deck.close(animated: false) }
+        if comparing { ui.hide(); browsing = false; diagnose(false); return }
+        browsing = false
+        guard front, hasPermission, let c = Composer.active() else {
+            if running != nil && !writing { cancel("focus-changed") }
+            retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
+            if front, hasPermission, !hideBall, !writing, let field = passive.visible() {
+                browsing = true
+                let hint = lastEvent == "focus-editor" && noteUntil > Date()
+                let hud = HUD(tip: hint ? note : "", browsing: true, empty: true)
+                ui.show(field, state: hud, notify: hint, showButton: true)
+                deck.sync(field, browsing: true)
+            } else {
+                deck.close(animated: false)
+                if !hasPermission { passive.clear() }
+                ui.hide()
+            }
+            diagnose(false); return
+        }
+        passive.remember(c)
+        if let o = origin,
+            !writing && (!c.identical(to: o.0) || c.value != o.1 || activeStamp?.matches(c) == false)
+        {
+            cancel("draft-changed"); message("草稿已变，已停止优化")
+        }
+        if !writing, let scope = owner {
+            if !scope.identical(to: c) || ownerStamp?.matches(c) == false {
+                clearEdits()
+            } else if let value = c.value {
+                if value != lastValue { clearEdits() }
+            }
+        }
+        if let l = lastSession, !c.identical(to: l.field) { lastSession = nil }
+        let announced = noteUntil > Date()
+        if !announced || retryField?.identical(to: c) != true || (retryValue != nil && c.value != retryValue)
+        {
+            retryValue = nil; retryField = nil; retryPlan = nil; retryStamp = nil
+        }
+        let quickUndo = previous != nil && verifiedAt > 0 && Timing.now - verifiedAt < 8
+        let fallback: Phase = pending != nil ? .manual : (quickUndo ? .undoable : .idle)
+        var state = HUD(
+            phase: fallback, started: started, elapsed: finished, count: lastTurns, speed: chosenSpeed,
+            delta: delta, hiddenMode: hideBall, preview: localOnly, fallback: fallback,
+            verified: quickUndo ? verifiedAt : 0)
+        var forceNote = false
+        if writing || running != nil {
+            state.phase = stage
+        } else if announced {
+            state.tip = note
+            switch lastEvent {
+            case "verified": state.phase = quickUndo ? .done : fallback
+            case "restored": state.phase = .restored
+            case "cancelled": state.phase = .cancelled
+            case "request-error":
+                if retryField != nil { state.phase = .error; state.retry = true }
+                forceNote = true
+            case "insert-unverified" where pending == nil:
+                state.phase = .error; forceNote = true
+            case "review", "insert-unverified":
+                state.phase = pending == nil ? fallback : .manual
+                forceNote = lastEvent == "insert-unverified"
+            default: forceNote = true
+            }
+        }
+        if state.phase == .manual {
+            state.title = (pending?.why.isEmpty ?? true) ? "等待确认" : "请核对改动"
+            if lastEvent == "insert-unverified" && announced { state.tip = note }
+        }
+        let active = writing || running != nil
+        if hideBall && !announced && !active && pending == nil {
+            deck.close(); ui.hide(); diagnose(true); return
+        }
+        let empty = (!active && fallback == .idle && c.length == 0)
+        state.empty = empty
+        let showButton =
+            !hideBall || pending != nil || active
+            || (announced && [.done, .cancelled, .error, .restored].contains(state.phase))
+        ui.show(c, state: state, notify: forceNote, showButton: showButton)
+        deck.sync(c, browsing: false)
+        diagnose(true)
+    }
+    func message(_ text: String, _ seconds: Double = 3.0) {
+        note = text; noteUntil = Date().addingTimeInterval(seconds)
+    }
+    func cancel(_ state: String) {
+        if writing { return }
+        ticket = nil; origin = nil; running?.cancel(); running = nil; lastEvent = state
+    }
+    func retryFailure() {
+        guard lastEvent == "request-error", noteUntil > Date(), let c = retryField, let raw = retryValue,
+            c.current(raw),
+            retryStamp?.matches(c) == true, let selected = retryPlan
+        else { return }
+        trigger(options: selected, retry: retried)
+    }
+    func trigger(
+        options: RunOptions? = nil, previewOnly: Bool = false, draftOnly: Bool = false, retry: Bool = false
+    ) {
+        if writing || serviceActive || paused || comparing { return }
+        if running != nil {
+            if stage.canStop && Timing.now - started >= 0.35 {
+                cancel("cancelled"); message("已取消，保留原稿", 1.9); tick()
+            }; return
+        }
+        if !ChatAccess.allowed() { askPermission(); return }
+        ui.badge.dismiss()
+        guard let c = Composer.active(), let raw = c.value else {
+            NSSound.beep(); lastEvent = "no-composer"; return
+        }
+        let preview = previewOnly
+        if let owner, (!owner.identical(to: c) || raw != lastValue || ownerStamp?.matches(c) == false) {
+            clearEdits()
+        }
+        if !preview && !draftOnly && options == nil && !retry && pending != nil { compare(); return }
+        let prior = retry ? (pending?.revision ?? previous) : nil
+        if retry && prior == nil { message("原稿已过期，请重新选择"); return }
+        let input = prior?.before ?? raw
+        let repeated = !retry && previous?.after == raw
+        if !preview && TextPolicy.plain(input).isEmpty {
+            lastEvent = "empty"; message("先输入草稿，再点星光", 1.8); tick(); return
+        }
+        do {
+            let draft =
+                preview ? String(TextPolicy.plain(input).prefix(16000)) : try TextPolicy.validate(input)
+            guard !c.embedded else { throw Problem("请用纯文本草稿，暂不处理嵌入对象") }
+            let global = HistoryOptions.current
+            var requested = options ?? prior?.options ?? .current
+            if preview { requested.history = global; requested.mask = nil }
+            if draftOnly { requested.choose(.none) }
+            if let prior, prior.options == nil && options == nil {
+                requested.speed = prior.speed; requested.style = prior.style; requested.choose(.none)
+            }
+            let selected = requested.constrained(by: global)
+            let style = selected.style, speed = selected.speed, settings = selected.history,
+                skip = !selected.history.enabled
+            chosenOptions = selected; chosenSpeed = speed; chosenStyle = style
+            let stamp = ThreadStamp(c)
+            activeStamp = stamp
+            noteUntil = .distantPast
+            let id = UUID()
+            if lastSession?.field.identical(to: c) != true { lastSession = (c, UUID()) }
+            let sid = lastSession!.id
+            retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
+            localOnly = preview; retried = retry; started = Timing.now; finished = 0; delta = ""
+            stage = settings.reason(draft: draft, skip: skip) == nil || preview ? .context : .generate
+            ticket = id; origin = (c, raw); lastEvent = "context-check"
+            lastTurns = 0; contextState = "checking"; contextStatus = "判断上文"
+            running = Task { [weak self] in
+                guard let self = self else { return }
+                do {
+                    var opts = settings
+                    if preview { opts.automatic = false }
+                    let sampled = try await Transcript.collect(
+                        c, draft: draft, options: opts, skip: skip, speed: speed, style: style)
+                    guard self.ticket == id, !Task.isCancelled else { return }
+                    guard c.current(raw), stamp.matches(c), HistoryOptions.current == global else {
+                        self.cancel("draft-changed"); self.message("草稿或设置已变化，未提交"); return
+                    }
+                    let history: History
+                    do { history = try selected.apply(sampled) } catch {
+                        self.cancel("preview-stale"); self.message(error.localizedDescription, 4);
+                        self.tick(); return
+                    }
+                    self.contextStatus = speed.title + " · " + history.label; self.lastTurns = history.count
+                    if history.count > 0 {
+                        self.contextState = "ready"
+                    } else if opts.reason(draft: draft, skip: skip) != nil {
+                        self.contextState = "draft-only"
+                    } else if history.label.contains("定位") {
+                        self.contextState = "no-container"
+                    } else if history.label.contains("超时") {
+                        self.contextState = "timeout"
+                    } else if history.label.contains("过滤") {
+                        self.contextState = "filtered"
+                    } else {
+                        self.contextState = "no-messages"
+                    }
+                    if preview {
+                        self.lastEvent = "local-preview"
+                        self.ticket = nil; self.origin = nil; self.running = nil; self.ui.hide()
+                        self.previewHistory(history, reason: settings.reason(draft: draft, skip: skip));
+                        NSRunningApplication(processIdentifier: c.pid)?.activate()
+                        return
+                    }
+                    self.stage = .generate; self.lastEvent = "requesting"; self.tick()
+                    guard self.ticket == id, !Task.isCancelled else { return }
+                    let edit = try await Engine.edit(
+                        draft, style: style, id: sid, history: history, speed: speed, record: true,
+                        repeated: repeated,
+                        onReview: { [weak self] in
+                            guard let self, self.ticket == id, !Task.isCancelled, !self.paused,
+                                c.current(raw), stamp.matches(c), HistoryOptions.current == global
+                            else { return false }
+                            self.stage = .review; self.lastEvent = "reviewing"; self.tick(); return true
+                        })
+                    guard self.ticket == id, !Task.isCancelled else { return }
+                    let result = edit.text
+                    self.stage = .check; self.lastEvent = "checking"; self.tick()
+                    guard self.ticket == id, !Task.isCancelled else { return }
+                    self.finished = max(0, Timing.now - self.started)
+                    guard c.current(raw), stamp.matches(c) else {
+                        self.cancel("draft-changed"); self.message("已保留新草稿"); return
+                    }
+                    if TextPolicy.sameContent(raw, result) || TextPolicy.sameContent(draft, result) {
+                        self.cancel("unchanged"); self.message(self.contextStatus + " · 无需进一步改写"); return
+                    }
+                    let reasons = edit.warnings
+                    guard self.ticket == id, !Task.isCancelled else { return }
+                    guard c.current(raw), stamp.matches(c), !self.paused, HistoryOptions.current == global
+                    else { self.cancel("draft-changed"); return }
+                    self.ticket = nil; self.origin = nil; self.running = nil
+                    if !reasons.isEmpty || selected.review {
+                        self.owner = c; self.ownerStamp = stamp; self.lastValue = raw
+                        self.pending = (
+                            c,
+                            Revision(
+                                before: raw, after: result, at: Date(), style: style, speed: speed,
+                                options: selected), reasons
+                        )
+                        self.lastEvent = "review";
+                        self.message(
+                            self.contextStatus + " · " + (reasons.isEmpty ? "点橙色按钮预览" : "点橙色按钮核对改写"), 6);
+                        self.tick()
+                        return
+                    }
+                    self.startWrite(c, raw: raw, result: result, undo: false)
+                } catch {
+                    guard self.ticket == id else { return }
+                    self.ticket = nil; self.origin = nil; self.running = nil
+                    self.retryField = c; self.retryValue = raw; self.retryPlan = selected;
+                    self.retryStamp = stamp; self.lastEvent = "request-error";
+                    self.message(error.localizedDescription, 5); self.tick()
+                }
+            }
+            tick()
+        } catch { lastEvent = "input-guard"; message(error.localizedDescription); tick() }
+    }
+    func undo() {
+        guard !paused, !serviceActive, !comparing, !writing, running == nil, let r = previous,
+            Date().timeIntervalSince(r.at) < 600, let c = owner, let raw = lastValue, c.current(raw),
+            ownerStamp?.matches(c) != false, TextPolicy.sameContent(raw, r.after)
+        else { NSSound.beep(); return }
+        startWrite(c, raw: raw, result: r.before, undo: true)
+    }
+    func startWrite(_ c: Composer, raw: String, result: String, undo: Bool, fromHistory: Bool = false) {
+        guard !writing && !paused && !serviceActive && running == nil && c.current(raw) else {
+            message("输入已改变，未覆盖"); return
+        }
+        let destination = (undo || fromHistory ? ownerStamp : activeStamp) ?? ThreadStamp(c)
+        guard destination.matches(c) else { message("会话已变化，未覆盖"); return }
+        if undo || fromHistory { started = Timing.now; finished = 0 }
+        stage = undo ? .restoring : .write
+        writing = true; noteUntil = .distantPast; lastEvent = "inserting"
+        running = Task { [weak self] in
+            guard let self = self else { return }
+            defer { self.writing = false; self.running = nil; self.tick() }
+            do {
+                guard destination.matches(c) else { throw Problem("会话已变化，未覆盖") }
+                let now = try await c.replace(raw: raw, with: result)
+                self.owner = c; self.ownerStamp = destination; self.lastValue = now
+                if !undo {
+                    let revision = Revision(
+                        before: raw, after: now, at: Date(), style: self.chosenStyle, speed: self.chosenSpeed,
+                        options: self.chosenOptions)
+                    self.versions.add(revision); self.stack.append(revision.id)
+                } else {
+                    _ = self.stack.popLast()
+                }
+                self.verifiedAt = undo ? 0 : Timing.now
+                self.pending = nil; self.lastEvent = undo ? "restored" : "verified"
+                self.finished = fromHistory ? 0 : max(0, Timing.now - self.started)
+                self.delta = "\(raw.count) → \(now.count) 字"
+                let time = String(format: "%.1f 秒", self.finished)
+                let done = fromHistory ? "已应用所选版本" : self.contextStatus + " · " + time
+                self.message(undo ? "已还原原稿" : done + " · \(raw.count) → \(now.count) 字 · 右键对比", 4)
+            } catch {
+                self.lastEvent = "insert-unverified"
+                if c.current(raw), destination.matches(c) {
+                    self.owner = c; self.ownerStamp = destination; self.lastValue = raw
+                    self.pending = (
+                        c,
+                        Revision(
+                            before: raw, after: result, at: Date(), style: self.chosenStyle,
+                            speed: self.chosenSpeed, options: self.chosenOptions), ["上次未能完成回填，请核对后再试。"]
+                    )
+                    self.message(error.localizedDescription + " · 点橙色按钮查看", 6)
+                } else {
+                    self.message(error.localizedDescription, 4)
+                }
+            }
+        }
+        tick()
+    }
+    func compare() {
+        guard !writing, !paused, !serviceActive, !comparing, running == nil, let c = owner,
+            let raw = lastValue, c.current(raw), ownerStamp?.matches(c) != false
+        else { NSSound.beep(); return }
+        versions.trim()
+        let review = pending != nil
+        let items = pending.map { [$0.revision] } ?? versions.items
+        guard !items.isEmpty else { message("暂无可对比的版本"); return }
+        comparing = true; ui.hide()
+        let viewer = Comparison(items, reasons: pending?.why ?? [], review: review)
+        let choice = viewer.run(), r = viewer.selected
+        if choice == .copy {
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(r.after, forType: .string)
+        }
+        pending = nil; noteUntil = .distantPast
+        let host = NSRunningApplication(processIdentifier: c.pid)
+        if NSApp.isActive { host?.activate() }
+        Task { @MainActor in
+            defer { comparing = false; tick() }
+            guard choice == .restore || choice == .paste else { return }
+            for _ in 0..<24 {
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                if c.current(raw) { break }
+                if !NSApp.isActive && Composer.app?.processIdentifier != c.pid { break }
+            }
+            guard c.current(raw), Date().timeIntervalSince(r.at) < 600, owner?.identical(to: c) == true,
+                lastValue == raw
+            else { message("已过期或输入已改变，未覆盖"); return }
+            let result = choice == .paste ? r.after : r.before
+            guard !TextPolicy.sameContent(result, raw) else { return }
+            chosenSpeed = r.speed; chosenStyle = r.style; chosenOptions = r.options ?? .current
+            startWrite(
+                c, raw: raw, result: result, undo: choice == .restore && previous?.id == r.id,
+                fromHistory: true)
+        }
+    }
+    func previewHistory(_ history: History, reason: String?) {
+        let a = NSAlert()
+        a.messageText = "本机预览   ·   " + history.label
+        a.informativeText = (reason == nil ? "按当前设置，优化时将参考这些片段。" : "按当前设置，这次常规优化会只使用草稿。") + " 本次预览不联网、不改写。"
+        if !history.turns.isEmpty {
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 335))
+            scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+            let view = NSTextView(frame: scroll.bounds); view.isEditable = false; view.isSelectable = true
+            view.font = .systemFont(ofSize: 14); view.textContainerInset = NSSize(width: 12, height: 12)
+            view.autoresizingMask = .width; view.textContainer?.widthTracksTextView = true;
+            view.string = history.preview
+            scroll.documentView = view; a.accessoryView = scroll
+        }
+        a.addButton(withTitle: "关闭预览")
+        NSApp.activate(ignoringOtherApps: true); a.runModal()
+    }
+    @objc func askPermission() {
+        _ = ChatAccess.allowed(prompt: true)
+    }
+    @objc func toggleContext() {
+        UserDefaults.standard.set(HistoryOptions.current.enabled, forKey: "noHistory")
+    }
+    @objc func toggleAuto() {
+        UserDefaults.standard.set(HistoryOptions.current.automatic, forKey: "alwaysHistory")
+    }
+    @objc func chooseScope(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(sender.tag == 0, forKey: "noHistory")
+        if let s = Scope(rawValue: sender.tag) {
+            Scope.current = s; UserDefaults.standard.set(false, forKey: "draftDefault34")
+        }
+    }
+    func contextItems(_ menu: NSMenu) {
+        let prefs = HistoryOptions.current
+        func choice(_ name: String, _ action: Selector, _ checked: Bool) {
+            let i = NSMenuItem(title: name, action: action, keyEquivalent: ""); i.target = self;
+            i.state = checked ? .on : .off; menu.addItem(i)
+        }
+        choice("启用当前聊天上下文", #selector(toggleContext), prefs.enabled)
+        choice("仅在判断为追问时引用", #selector(toggleAuto), prefs.automatic)
+        let title =
+            prefs.enabled && !UserDefaults.standard.bool(forKey: "draftDefault34")
+            ? prefs.scope.label : "仅当前草稿"
+        let i = NSMenuItem(title: "引用范围    " + title, action: nil, keyEquivalent: "")
+        let sub = NSMenu()
+        func range(_ name: String, _ value: Int, _ checked: Bool) {
+            let a = NSMenuItem(title: name, action: #selector(chooseScope(_:)), keyEquivalent: "")
+            a.target = self; a.tag = value; a.state = checked ? .on : .off; sub.addItem(a)
+        }
+        let draftDefault = UserDefaults.standard.bool(forKey: "draftDefault34")
+        range("仅当前草稿", 0, !prefs.enabled || draftDefault)
+        for s in Scope.allCases {
+            range(s.label, s.rawValue, prefs.enabled && !draftDefault && prefs.scope == s)
+        }
+        i.submenu = sub; menu.addItem(i)
+        menu.addItem(withTitle: "⌥ 点击星光预览   ·   ⇧ 点击只改草稿", action: nil, keyEquivalent: "")
+    }
+    func addPlacementItems(_ menu: NSMenu) {
+        let lock = menu.addItem(
+            withTitle: ui.locked ? "解锁当前位置" : "锁定当前位置", action: #selector(togglePositionLock),
+            keyEquivalent: "")
+        lock.target = self
+        lock.image = NSImage(
+            systemSymbolName: ui.locked ? "lock.open" : "lock", accessibilityDescription: nil)
+        let reset = menu.addItem(withTitle: "恢复默认位置", action: #selector(resetPosition), keyEquivalent: "")
+        reset.target = self
+        reset.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: nil)
+    }
+    @objc func togglePositionLock() { ui.lock(!ui.locked); tick() }
+    @objc func resetPosition() { ui.reset(); tick() }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        @discardableResult func row(_ name: String, _ action: Selector? = nil, _ checked: Bool = false)
+            -> NSMenuItem
+        {
+            let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
+            x.state = checked ? .on : .off; menu.addItem(x); return x
+        }
+        row("轻改 3.6.1   ·   " + Speed.current.title)
+        row("OpenCode Go   ·   DeepSeek V4.1 Flash")
+        if !ChatAccess.allowed() { row("允许轻改访问 ChatGPT…", #selector(askPermission)) }
+        menu.addItem(.separator())
+        row("轻改设置…", #selector(settings))
+        contextItems(menu)
+        menu.addItem(.separator())
+        row("显示星光按钮", #selector(switchBall), !hideBall)
+        addPlacementItems(menu)
+        row("总是先对比", #selector(toggleReview), keepResult)
+        row("登录时打开", #selector(toggleLogin), SMAppService.mainApp.status == .enabled)
+        row("暂停轻改", #selector(togglePause), paused)
+        menu.addItem(.separator()); row("退出轻改", #selector(quit))
+    }
+    @objc func settings() {
+        deck.close(animated: false)
+        if preferences == nil {
+            let w = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 764, height: 570),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false
+            )
+            w.title = "轻改设置"; w.isReleasedWhenClosed = false; w.minSize = NSSize(width: 740, height: 565)
+            w.contentView = NSHostingView(rootView: Preferences(owner: self))
+            w.setContentSize(NSSize(width: 764, height: 570)); w.center()
+            preferences = w
+        }
+        NSApp.activate(ignoringOtherApps: true); preferences?.makeKeyAndOrderFront(nil)
+    }
+    @objc func switchBall() { UserDefaults.standard.set(!hideBall, forKey: "hideBall") }
+    @objc func toggleReview() { UserDefaults.standard.set(!keepResult, forKey: "review") }
+    @objc func togglePause() { paused.toggle(); tick() }
+    @objc func quit() { if !writing { NSApp.terminate(nil) } }
+    @objc func toggleLogin() {
+        do {
+            let s = SMAppService.mainApp
+            if s.status == .enabled { try s.unregister() } else { try s.register() }
+            if s.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch { info("请在系统设置的登录项中添加轻改") }
+    }
+    func info(_ text: String) {
+        let a = NSAlert(); a.messageText = "轻改"; a.informativeText = text;
+        NSApp.activate(ignoringOtherApps: true); a.runModal()
+    }
+    @objc func configure() {
+        let a = NSAlert(); a.messageText = "OpenCode Go 密钥";
+        a.informativeText = "存储在本机登录钥匙串中。可直接从本机 OpenCode 导入，或粘贴新密钥。"
+        let f = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 27));
+        f.placeholderString = "输入新密钥"; a.accessoryView = f
+        for t in ["保存", "从本机导入", "取消", "移除密钥"] { a.addButton(withTitle: t) }
+        NSApp.activate(ignoringOtherApps: true)
+        let response = a.runModal(); defer { f.stringValue = "" }
+        do {
+            if response == .alertFirstButtonReturn {
+                try Vault.save(f.stringValue)
+            } else if response == .alertSecondButtonReturn {
+                try Vault.importGo()
+            } else if response.rawValue == 1003 {
+                info(Vault.remove() ? "已移除轻改的密钥副本" : "移除失败"); return
+            } else {
+                return
+            }
+            info("密钥已保存至钥匙串")
+        } catch { info(error.localizedDescription) }
+    }
+    @objc func optimizeSelection(
+        _ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
+    ) {
+        guard !serviceActive, running == nil, !paused, let raw = pb.string(forType: .string) else {
+            error.pointee = "请选择要改写的文字"; return
+        }
+        serviceActive = true; defer { serviceActive = false }
+        let style = Style.current, speed = Speed.current
+        var result: Result<EditOutcome, Error>?
+        let job = Task { @MainActor in
+            do {
+                result = .success(try await Engine.edit(raw, style: style, speed: speed, record: true))
+            } catch { result = .failure(error) }
+        }
+        let deadline = Date().addingTimeInterval(110)
+        while result == nil && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+        }
+        guard let r = result else { job.cancel(); error.pointee = "请求超时，未替换"; return }
+        switch r {
+        case .success(let edit):
+            let text = edit.text, reasons = edit.warnings
+            if TextPolicy.sameContent(raw, text) { return }
+            if keepResult || !reasons.isEmpty {
+                let view = Comparison(
+                    [Revision(before: raw, after: text, at: Date(), style: style, speed: speed)],
+                    reasons: reasons, review: true)
+                let choice = view.run()
+                if choice == .copy {
+                    NSPasteboard.general.clearContents();
+                    NSPasteboard.general.setString(text, forType: .string)
+                }
+                guard choice == .paste else { return }
+            }
+            guard pb.string(forType: .string) == raw else { error.pointee = "选区已变化，原稿保留"; return }
+            pb.clearContents(); pb.setString(text, forType: .string)
+        case .failure(let e): error.pointee = e.localizedDescription as NSString
+        }
+    }
+}

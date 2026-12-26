@@ -1,0 +1,307 @@
+import AppKit
+import ApplicationServices
+
+enum AX {
+    static func attr(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
+        var result: CFTypeRef?
+        AXUIElementCopyAttributeValue(e, key as CFString, &result)
+        return result
+    }
+    static func element(_ e: AXUIElement, _ key: String) -> AXUIElement? {
+        guard let t = attr(e, key), CFGetTypeID(t) == AXUIElementGetTypeID() else { return nil }
+        return (t as! AXUIElement)
+    }
+    static func frame(_ e: AXUIElement) -> CGRect? {
+        var p = CGPoint.zero; var s = CGSize.zero
+        guard let pos = attr(e, "AXPosition"), let size = attr(e, "AXSize"),
+            CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+            AXValueGetValue(pos as! AXValue, .cgPoint, &p), AXValueGetValue(size as! AXValue, .cgSize, &s)
+        else { return nil }
+        return CGRect(origin: p, size: s)
+    }
+    static func classes(_ e: AXUIElement) -> [String] { attr(e, "AXDOMClassList") as? [String] ?? [] }
+}
+
+struct Composer {
+    let pid: pid_t
+    let window: AXUIElement
+    let field: AXUIElement
+    let frame: CGRect
+    let winFrame: CGRect
+    static let hosts: Set<String> = ["com.openai.codex", "com.openai.chat"]
+    static var app: NSRunningApplication? {
+        guard let a = NSWorkspace.shared.frontmostApplication, hosts.contains(a.bundleIdentifier ?? "") else {
+            return nil
+        }
+        return a
+    }
+    static var preparedPID: pid_t = -1
+    static func active() -> Composer? {
+        guard let host = app, ChatAccess.allowed() else { return nil }
+        let pid = host.processIdentifier, root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.22)
+        if preparedPID != pid {
+            preparedPID = pid
+            if host.bundleIdentifier == "com.openai.codex" {
+                AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            }
+        }
+        guard let w = AX.element(root, "AXFocusedWindow"), let f = AX.element(root, "AXFocusedUIElement"),
+            let role = AX.attr(f, "AXRole") as? String, ["AXTextArea", "AXTextField"].contains(role),
+            (AX.attr(f, "AXSubrole") as? String) != "AXSecureTextField",
+            let rect = AX.frame(f), rect.width > 105, rect.height > 12, let win = AX.frame(w),
+            win.intersects(rect)
+        else { return nil }
+        if let fw = AX.element(f, "AXWindow"), !CFEqual(w, fw) { return nil }
+        let classes = AX.classes(f)
+        let dom = AX.attr(f, "AXDOMIdentifier") as? String ?? ""
+        let label =
+            ((AX.attr(f, "AXPlaceholderValue") as? String ?? "") + " "
+            + (AX.attr(f, "AXDescription") as? String ?? "")).lowercased()
+        let textHint = [
+            "随心输入", "询问任何问题", "给 chatgpt", "问问 chatgpt", "ask anything", "message chatgpt", "输入消息", "发送消息",
+            "和 codex 一起工作",
+        ].contains(where: label.contains)
+        var inside = false
+        var parent = AX.element(f, "AXParent")
+        for _ in 0..<5 {
+            guard let p = parent else { break }
+            if AX.classes(p).contains(where: { $0.lowercased().contains("composer") }) {
+                inside = true; break
+            }
+            parent = AX.element(p, "AXParent")
+        }
+        guard
+            dom == "prompt-textarea"
+                || (classes.contains("ProseMirror") && (inside || textHint || rect.width > 240))
+                || (role == "AXTextArea" && (textHint || inside))
+        else { return nil }
+        return Composer(pid: pid, window: w, field: f, frame: rect, winFrame: win)
+    }
+    var value: String? { AX.attr(field, "AXValue") as? String }
+    var selection: String? { AX.attr(field, "AXSelectedText") as? String }
+    var length: Int? { (AX.attr(field, "AXNumberOfCharacters") as? NSNumber)?.intValue }
+    var embedded: Bool {
+        var remaining = 150
+        func scan(_ e: AXUIElement, depth: Int) -> Bool {
+            guard remaining > 0, depth < 6 else { return false }
+            let children = AX.attr(e, "AXChildren") as? [AXUIElement] ?? []
+            for c in children {
+                remaining -= 1
+                if remaining < 0 { break }
+                let role = AX.attr(c, "AXRole") as? String ?? ""
+                if ["AXImage", "AXButton", "AXPopUpButton", "AXCheckBox", "AXToken"].contains(role) {
+                    return true
+                }
+                if role == "AXGroup" {
+                    if AX.classes(c).contains(where: {
+                        $0.lowercased().contains("mention") || $0.lowercased().contains("chip")
+                    }) || scan(c, depth: depth + 1) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+        return scan(field, depth: 0)
+    }
+    func identical(to other: Composer) -> Bool {
+        pid == other.pid && CFEqual(window, other.window) && CFEqual(field, other.field)
+    }
+    func current(_ raw: String) -> Bool {
+        guard let t = Composer.active(), identical(to: t), let s = t.value else { return false }
+        return s == raw
+    }
+    // Only Select All and Paste are emitted, to the originating ChatGPT process.
+    private func command(_ code: CGKeyCode) throws {
+        guard code == 0 || code == 9, Composer.app?.processIdentifier == pid, ChatAccess.allowed() else {
+            throw Problem("焦点已变，原稿已保留")
+        }
+        let src = CGEventSource(stateID: .privateState)
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+            let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)
+        else { throw Problem("无法插入结果") }
+        down.flags = [.maskCommand]; up.flags = [.maskCommand]
+        down.postToPid(pid); up.postToPid(pid)
+    }
+    @MainActor func replace(raw: String, with text: String) async throws -> String {
+        try Task.checkCancellation()
+        guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
+        let backup = try ClipboardSnapshot()
+        try command(0)
+        var selected = false
+        for _ in 0..<12 {
+            try await Task.sleep(nanoseconds: 25_000_000)
+            guard current(raw) else { throw Problem("草稿已变，未覆盖") }
+            if let s = selection, !TextPolicy.plain(s).isEmpty, TextPolicy.sameContent(s, raw) {
+                selected = true; break
+            }
+        }
+        guard selected, let s = selection, TextPolicy.sameContent(s, raw), current(raw) else {
+            throw Problem("无法核对选区，请手动粘贴")
+        }
+        try Task.checkCancellation()
+        try backup.place(text)
+        defer { backup.restore() }
+        guard current(raw), let s = selection, TextPolicy.sameContent(s, raw), backup.stillOurs else {
+            throw Problem("编辑状态已变，已停止回填")
+        }
+        try command(9)
+        var updated: String?
+        for i in 0..<16 {
+            try? await Task.sleep(nanoseconds: 55_000_000)
+            guard let c = Composer.active(), identical(to: c) else { break }
+            if let now = c.value, TextPolicy.sameContent(now, text) {
+                updated = now; if i >= 5 { break }
+            } else {
+                updated = nil
+            }
+        }
+        guard let result = updated else { throw Problem("未确认回填，请检查输入框") }
+        return result
+    }
+}
+
+@MainActor final class ClipboardSnapshot {
+    private let board = NSPasteboard.general
+    private var before = 0, ownCount = -1
+    private var saved: [[NSPasteboard.PasteboardType: Data]] = []
+    init() throws {
+        before = board.changeCount
+        var size = 0
+        for item in board.pasteboardItems ?? [] {
+            var values: [NSPasteboard.PasteboardType: Data] = [:]
+            for type in item.types {
+                if type.rawValue.lowercased().contains("concealed") { throw Problem("剪贴板中有隐私内容，未改动") }
+                guard let d = item.data(forType: type) else { throw Problem("剪贴板无法备份，未改动") }
+                size += d.count
+                guard size <= 32 * 1024 * 1024 else { throw Problem("剪贴板内容过大，未改动") }
+                values[type] = d
+            }
+            saved.append(values)
+        }
+    }
+    var stillOurs: Bool { board.changeCount == ownCount }
+    func place(_ s: String) throws {
+        guard board.changeCount == before else { throw Problem("剪贴板刚刚变化，未改动") }
+        let item = NSPasteboardItem()
+        item.setString(s, forType: .string)
+        item.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
+        board.clearContents()
+        let ok = board.writeObjects([item]); ownCount = board.changeCount
+        if !ok { restore(); throw Problem("未能写入剪贴板") }
+    }
+    func restore() {
+        guard stillOurs else { return }
+        board.clearContents()
+        let objects = saved.map { dict -> NSPasteboardItem in
+            let i = NSPasteboardItem(); for (t, d) in dict { i.setData(d, forType: t) }; return i
+        }
+        if !objects.isEmpty { board.writeObjects(objects) }
+    }
+}
+
+enum ChatAccess {
+    static func allowed(prompt: Bool = false) -> Bool {
+        var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
+        if #available(macOS 27.3, *) {
+            // The string matches the 27.3 SDK constant. Referencing the symbol directly
+            // prevents compiling with older SDKs even inside this availability check.
+            options["AXTrustedCheckOptionTargetBundleIdentifier"] = "com.openai.codex"
+        }
+        return AXIsProcessTrustedWithOptions(options as CFDictionary)
+    }
+}
+
+// For display only. Never use a passive target for reading drafts, model requests or paste.
+// Inspect element roles and layout, excluding replies, sidebars, secondary editors and dialogs.
+@MainActor final class PassiveComposer {
+    private var cached: Composer?
+    private var lastWindow: AXUIElement?
+    private var nextScan = 0.0
+    func remember(_ c: Composer) { cached = c; lastWindow = c.window }
+    func clear() { cached = nil; lastWindow = nil; nextScan = 0 }
+    private func layout(_ field: AXUIElement, pid: pid_t, window: AXUIElement, bounds: CGRect, known: Bool)
+        -> Composer?
+    {
+        guard let role = AX.attr(field, "AXRole") as? String, role == "AXTextArea" || role == "AXTextField",
+            (AX.attr(field, "AXSubrole") as? String) != "AXSecureTextField",
+            let rect = AX.frame(field), rect.width > 105, rect.height > 12, rect.intersects(bounds)
+        else { return nil }
+        if let fw = AX.element(field, "AXWindow"), !CFEqual(window, fw) { return nil }
+        if !known {
+            let id = AX.attr(field, "AXDOMIdentifier") as? String
+            if id != "prompt-textarea" {
+                var node = field, found = false
+                for _ in 0..<7 {
+                    guard let parent = AX.element(node, "AXParent") else { break }
+                    if AX.classes(parent).contains(where: { $0.lowercased().contains("composer") }) {
+                        found = true; break
+                    }
+                    node = parent
+                }
+                if !found { return nil }
+            }
+        }
+        return Composer(pid: pid, window: window, field: field, frame: rect, winFrame: bounds)
+    }
+    func visible() -> Composer? {
+        guard let host = Composer.app, ChatAccess.allowed() else { clear(); return nil }
+        let pid = host.processIdentifier, root = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(root, 0.10)
+        guard let w = AX.element(root, "AXFocusedWindow"), let bounds = AX.frame(w),
+            (AX.attr(w, "AXMinimized") as? Bool) != true,
+            (AX.attr(w, "AXSheets") as? [AXUIElement] ?? []).isEmpty
+        else { return nil }
+        if let old = lastWindow, !CFEqual(old, w) { clear() }
+        lastWindow = w
+        if let f = AX.element(root, "AXFocusedUIElement"),
+            (AX.attr(f, "AXSubrole") as? String) == "AXSecureTextField"
+        {
+            return nil
+        }
+        if let old = cached, pid == old.pid, CFEqual(w, old.window),
+            let c = layout(old.field, pid: pid, window: w, bounds: bounds, known: true)
+        {
+            cached = c; return c
+        }
+        cached = nil
+        let start = ProcessInfo.processInfo.systemUptime
+        if start < nextScan { return nil }
+        nextScan = start + 1.4
+        var queue: [AXUIElement] = [w]
+        let skip: Set<String> = [
+            "AXButton", "AXMenu", "AXMenuItem", "AXImage", "AXStaticText", "AXHeading", "AXToolbar",
+            "AXDialog", "AXSheet", "AXLink", "AXSearchField", "AXScrollBar", "AXNavigationArea", "AXTabGroup",
+        ]
+        let keys = ["AXRole", "AXDOMClassList", "AXChildren"] as CFArray
+        for _ in 0..<170 {
+            guard let item = queue.popLast(), ProcessInfo.processInfo.systemUptime - start < 0.095 else {
+                break
+            }
+            var result: CFArray?
+            guard
+                AXUIElementCopyMultipleAttributeValues(
+                    item, keys, AXCopyMultipleAttributeOptions(rawValue: 0), &result) == .success,
+                let values = result as? [Any], values.count == 3, let role = values[0] as? String,
+                !skip.contains(role)
+            else { continue }
+            if role == "AXTextArea" || role == "AXTextField" {
+                if let c = layout(item, pid: pid, window: w, bounds: bounds, known: false) {
+                    remember(c); return c
+                }
+                continue
+            }
+            let classes = values[1] as? [String] ?? []
+            if classes.contains(where: {
+                $0.contains("sidebar") || $0.contains("user-message") || $0.hasPrefix("MarkdownRoot")
+                    || $0.contains("assistant-message") || $0.contains("popover") || $0 == "hidden"
+                    || $0 == "invisible"
+            }) {
+                continue
+            }
+            if let children = values[2] as? [AXUIElement] { queue.append(contentsOf: children.suffix(30)) }
+        }
+        return nil
+    }
+}

@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out="${1:-$PWD/build/轻改.app}"
+if [[ -e "$out" || -L "$out" ]]; then
+    echo "目标已存在，未覆盖。请另选输出路径。" >&2
+    exit 2
+fi
+base=${TMPDIR:-/tmp}
+tmp="$(mktemp -d "${base%/}/QingGai-build.XXXXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+p="$tmp/轻改.app/Contents"
+mkdir -p "$tmp/Icon.iconset" "$p/MacOS" "$p/Resources" "$(dirname "$out")"
+cp Info.plist "$p/Info.plist"
+plutil -lint "$p/Info.plist"
+swift Icon.swift "$tmp/Icon.iconset"
+iconutil -c icns "$tmp/Icon.iconset" -o "$p/Resources/QingGai.icns"
+swiftc -swift-version 5 -target arm64-apple-macosx14.0 -parse-as-library -O -whole-module-optimization Sources/*.swift -o "$p/MacOS/QingGai"
+identity="${QINGGAI_SIGN_ID:--}"
+codesign --force --sign "$identity" --identifier local.qinggai.chatprompt --timestamp=none "$tmp/轻改.app"
+codesign --verify --strict --verbose=2 "$tmp/轻改.app"
+if [ -e "$out" ]; then echo "目标已存在，未覆盖。请另选输出路径。"; exit 2; fi
+mv "$tmp/轻改.app" "$out"
+echo "$out"

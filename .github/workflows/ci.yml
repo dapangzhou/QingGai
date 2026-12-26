@@ -1,0 +1,32 @@
+name: macOS
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and run offline checks
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check toolchain
+        run: |
+          uname -m
+          xcrun swiftc --version
+          xcrun --show-sdk-version
+      - name: Build QingGai
+        run: bash build.sh
+      - name: Verify bundle
+        run: codesign --verify --strict --verbose=2 "build/轻改.app"
+      - name: Test rewrite logic and replay examples without credentials
+        run: bash test.sh core
+      - name: Build animation lab
+        run: bash 动画实验室/build.sh

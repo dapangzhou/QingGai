@@ -1,0 +1,28 @@
+name: 问题反馈 / Bug report
+description: 用虚构示例报告输入框、改写或界面问题
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开页面。请删除密钥、个人信息和真实聊天内容。
+        可能导致数据泄漏的问题请使用 [私密报告](https://github.com/dapangzhou/QingGai/security/advisories/new)。
+  - type: input
+    id: versions
+    attributes:
+      label: 轻改、macOS 和 ChatGPT 版本
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请写明使用的模式、上文设置和虚构的示例草稿。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 实际结果和预期结果
+      description: 如果原意发生变化，请指出哪些条件应当保留。
+    validations:
+      required: true

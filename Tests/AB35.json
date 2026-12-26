@@ -1,0 +1,14 @@
+[
+ {"id":1,"mode":"quick","draft":"1 公斤等于多少克？"},
+ {"id":2,"mode":"quick","draft":"能不能那个，帮我把这个消息说得礼貌一点，意思别变：周五前请发我照片，不用修图。"},
+ {"id":3,"mode":"quick","draft":"请把下面这句话译成自然的英文，保留产品名和标点，只输出译文。\n「试试 Paper Moon，明天见！」"},
+ {"id":4,"mode":"smart","draft":"用简短的话比较跑步和游泳，告诉我哪个更适合长期坚持。"},
+ {"id":5,"mode":"smart","draft":"想出去玩，做个攻略吧。"},
+ {"id":6,"mode":"smart","draft":"那按第二个方案继续，其他不变。","turns":[{"user":"给孩子设计一场家庭寻宝，地点在客厅，不能摸插座。","assistant":"方案一是找颜色，方案二是按谜语找物品。也可以准备十份奖品。"},{"user":"更正一下，地点改为阳台，安全要求不变。","assistant":"好的，改在阳台。"}]},
+ {"id":7,"mode":"smart","draft":"写个很短的睡前故事，主角是一把害怕下雨的伞。别讲道理，也别给它安排大团圆。"},
+ {"id":8,"mode":"smart","draft":"Explain why this fails in plain English. Keep the snippet exactly as written and don't fix it yet.\n```python\nnames = ['Mia']\nprint(names[1])\n```"},
+ {"id":9,"mode":"smart","draft":"请小王通知小李，问一下周六的读书会能不能改到线上。先别取消场地。帮我把这事写成一条微信。"},
+ {"id":10,"mode":"deep","draft":"为什么远程学习一定比在教室里学效果好？帮我仔细分析。"},
+ {"id":11,"mode":"deep","draft":"就按你的建议，帮我细化一下。","turns":[{"user":"我想学拍星空，如果预算是 5000 元呢？还没决定要不要买相机。","assistant":"建议先用手头的手机试拍，弄清楚瓶颈再考虑买设备。"},{"user":"周末只有晚上有空，先别推荐具体型号。","assistant":"那建议先做一份周末夜间试拍计划，拍完再评估。"}]},
+ {"id":12,"mode":"deep","draft":"我想学做面包但总是半途而废，帮我找原因，做个容易坚持的计划。家里没有烤箱，也不想买新设备。"}
+]
