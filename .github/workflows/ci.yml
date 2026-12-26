@@ -4,6 +4,14 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: macOS runner for compatibility testing
+        type: choice
+        default: macos-latest
+        options:
+          - macos-latest
+          - macos-15
 
 permissions:
   contents: read
@@ -11,7 +19,7 @@ permissions:
 jobs:
   build:
     name: Build and run offline checks
-    runs-on: macos-15
+    runs-on: ${{ inputs.macos == 'macos-15' && 'macos-15' || 'macos-latest' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
