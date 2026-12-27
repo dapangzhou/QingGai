@@ -2,6 +2,10 @@
 
 在 Mac 版 ChatGPT 的普通聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 
+**[下载轻改 3.6.1 安装包（DMG）](https://github.com/dapangzhou/QingGai/releases/download/v3.6.1/QingGai-3.6.1-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v3.6.1)
+
+Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。本版使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+
 [English](docs/english.md) · [完整使用说明](使用说明.md) · [语义评估](docs/evaluation.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
 
 <p align="center">

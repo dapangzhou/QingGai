@@ -6,6 +6,12 @@ QingGai is a native Swift menu bar app for the ChatGPT desktop composer on Apple
 
 ![The floating toolbar in dark mode](images/toolbar.png)
 
+## Install without compiling
+
+[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v3.6.1/QingGai-3.6.1-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v3.6.1)
+
+Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. For setup, skip the build commands below and follow steps 1–3.
+
 ## Build and launch
 
 Use a Mac with Apple silicon, macOS 14 or later, Git, Xcode or Command Line Tools with a macOS SDK, and the ChatGPT desktop app. The deployment target is macOS 14. Compatibility depends on the desktop app’s accessibility tree.
