@@ -117,7 +117,10 @@ struct Metrics: Codable {
     }
     static func response(_ data: Data) {
         let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let total = (json?["usage"] as? [String: Any])?["total_tokens"] as? Int
+        let usage = json?["usage"] as? [String: Any]
+        var total = (usage?["total_tokens"] ?? usage?["totalTokens"]) as? Int
+        if total == nil, let input = usage?["input_tokens"] as? Int, let output = usage?["output_tokens"] as? Int,
+            (0..<10000000).contains(input), (0..<10000000).contains(output) { total = input + output }
         update { m in if let t = total, t >= 0 && t < 10000000 { m.tokens += t; m.reported += 1 } }
     }
 }

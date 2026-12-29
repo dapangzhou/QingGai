@@ -7,7 +7,7 @@ tmp="$(mktemp -d "${base%/}/QingGai-tests.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 flags=(-swift-version 5 -target arm64-apple-macosx14.0 -D QINGGAI_TEST
        -parse-as-library -whole-module-optimization -Onone)
-core=(Sources/{Engine,Context,Policy,Audit}.swift)
+core=(Sources/{Engine,Context,Policy,Audit,Services,ModelAPI}.swift)
 ui=("${core[@]}" Sources/{Composer,Motion,Placement,Ribbon,Mist,Panel}.swift)
 shots="$tmp/shots"
 if [[ -n "${QINGGAI_TEST_OUTPUT:-}" ]]; then
@@ -41,6 +41,7 @@ run_test() {
 run_group() {
     case "$1" in
         check)
+            run_test ServiceChecks "${core[@]}"
             run_test Checks "${core[@]}"
             run_test ContextChecks "${core[@]}" Sources/{Composer,Transcript}.swift
             run_test UpgradeChecks "${core[@]}"

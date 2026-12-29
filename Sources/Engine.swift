@@ -1,56 +1,9 @@
 import Foundation
-import Security
 
 struct Problem: LocalizedError {
     var msg: String
     init(_ msg: String) { self.msg = msg }
     var errorDescription: String? { msg }
-}
-enum Vault {
-    static let service = "local.qinggai.chatprompt.go"
-    static let query: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: "opencode-go",
-    ]
-    static func read() throws -> String {
-        var q = query; q[kSecReturnData as String] = true
-        var found: CFTypeRef?
-        let rc = SecItemCopyMatching(q as CFDictionary, &found)
-        guard rc == errSecSuccess, let data = found as? Data, let key = String(data: data, encoding: .utf8),
-            !key.isEmpty
-        else {
-            throw Problem("请在轻改菜单中配置 OpenCode Go 密钥")
-        }
-        return key
-    }
-    static func save(_ input: String) throws {
-        let value = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard value.hasPrefix("oc_sk_"), value.count > 22,
-            value.range(of: "^[A-Za-z0-9_-]+$", options: .regularExpression) != nil
-        else { throw Problem("请检查 OpenCode 密钥格式") }
-        let attrs: [String: Any] = [
-            kSecValueData as String: Data(value.utf8), kSecAttrLabel as String: "轻改 · OpenCode Go",
-        ]
-        var record = query; attrs.forEach { record[$0] = $1 }
-        record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        let add = SecItemAdd(record as CFDictionary, nil)
-        let rc =
-            add == errSecDuplicateItem ? SecItemUpdate(query as CFDictionary, attrs as CFDictionary) : add
-        guard rc == errSecSuccess, try read() == value else { throw Problem("未能保存到钥匙串，请解锁钥匙串后重试") }
-    }
-    static func importGo() throws {
-        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-            ".local/share/opencode/auth.json")
-        guard let data = try? Data(contentsOf: url),
-            let entries = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let go = entries["opencode-go"] as? [String: Any], let key = go["key"] as? String
-        else { throw Problem("未找到本机的 OpenCode Go 密钥") }
-        try save(key)
-    }
-    static func remove() -> Bool {
-        let r = SecItemDelete(query as CFDictionary); return r == 0 || r == errSecItemNotFound
-    }
 }
 enum TextPolicy {
     static func plain(_ s: String) -> String {
@@ -94,8 +47,6 @@ final class NoRedirect: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     }
 }
 enum Engine {
-    static let model = "deepseek-v4.1-flash"
-    static let endpoint = URL(string: "https://opencode.ai/inference/go/openai/v1/chat/completions")!
     static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.urlCache = nil; c.httpCookieStorage = nil; c.urlCredentialStorage = nil;
@@ -105,7 +56,7 @@ enum Engine {
     }()
     static func request(
         _ raw: String, style: Style, key: String, id: UUID, history: History = .empty("仅当前草稿"),
-        speed: Speed = .smart, review: String? = nil, repeated: Bool = false
+        speed: Speed = .smart, review: String? = nil, repeated: Bool = false, service: ModelService = .legacy
     ) throws -> URLRequest {
         let draft = try TextPolicy.validate(raw)
         let plan = Plan.build(draft, style: style, speed: speed, history: history, repeated: repeated)
@@ -192,36 +143,11 @@ enum Engine {
         } else {
             sys += "\n只输出一条用户口吻的提示词，不加前言、说明、标题、外层引号或围栏。"
         }
-        var req = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 42)
-        req.httpMethod = "POST"
-        req.setValue("QingGai-Mac/3.6", forHTTPHeaderField: "User-Agent")
-        req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(id.uuidString.lowercased(), forHTTPHeaderField: "x-opencode-session")
-        let body: [String: Any] = [
-            "model": model, "stream": false, "reasoning_effort": "low",
-            "max_tokens": min(16000, max(2200, draft.utf16.count * 2 + 900)),
-            "messages": [["role": "system", "content": sys], ["role": "user", "content": input]],
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        return req
+        return try ModelAPI.request(service, key: key, id: id, system: sys, input: input,
+            limit: min(16000, max(2200, draft.utf16.count * 2 + 900)))
     }
-    static func decode(_ data: Data, _ status: Int) throws -> String {
-        switch status {
-        case 200: break
-        case 401: throw Problem("OpenCode 密钥无效，请在菜单里更换")
-        case 402: throw Problem("Go 额度不足，请检查 OpenCode 账户")
-        case 403: throw Problem("Go 拒绝请求，请检查模型权限和地区设置")
-        case 429: throw Problem("Go 达到用量或频率限制，请稍后重试")
-        case 500...599: throw Problem("OpenCode Go 暂时不可用，请稍后重试")
-        default: throw Problem("OpenCode Go 返回 HTTP \(status)，原稿已保留")
-        }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let choices = json["choices"] as? [[String: Any]], let item = choices.first,
-            let msg = item["message"] as? [String: Any], let raw = msg["content"] as? String
-        else { throw Problem("返回格式异常，原稿已保留") }
-        guard (item["finish_reason"] as? String) == "stop" else { throw Problem("模型输出不完整，已保留原稿") }
-        guard (json["model"] as? String)?.hasPrefix(model) == true else { throw Problem("返回模型不匹配，原稿已保留") }
+    static func decode(_ data: Data, _ status: Int, service: ModelService = .legacy) throws -> String {
+        let raw = try ModelAPI.content(data, status, service: service)
         let text = TextPolicy.plain(raw)
         guard !Privacy.secret(text), !Privacy.restricted(text), !text.isEmpty, text.utf16.count <= 36000,
             !text.contains("<think>"), !text.contains("\u{0}")
@@ -231,6 +157,7 @@ enum Engine {
     static func edit(
         _ raw: String, style: Style, id: UUID = UUID(), history: History = .empty("仅当前草稿"),
         speed: Speed = .smart, record: Bool = false, repeated: Bool = false,
+        service: ModelService? = ServiceList.load().current,
         onReview: (@MainActor @Sendable () -> Bool)? = nil
     ) async throws -> EditOutcome {
         #if QINGGAI_TEST
@@ -238,7 +165,9 @@ enum Engine {
             throw Problem("离线测试禁止发起模型请求")
         #else
             let original = try TextPolicy.validate(raw)
-            let key = try Vault.read()
+            guard let service else { throw Problem("请在轻改设置 → 模型服务中启用一项服务") }
+            try service.validate()
+            let key = try Vault.read(service)
             let start = ProcessInfo.processInfo.systemUptime
             var success = false
             defer {
@@ -252,7 +181,7 @@ enum Engine {
             func call(_ review: String?) async throws -> String {
                 let req = try request(
                     raw, style: style, key: key, id: id, history: history, speed: speed, review: review,
-                    repeated: repeated)
+                    repeated: repeated, service: service)
                 try Task.checkCancellation()
                 if review != nil {
                     if await onReview?() == false { throw Problem("草稿或设置已变化，停止复核") };
@@ -267,7 +196,7 @@ enum Engine {
                     if review != nil && (status == 429 || (500...599).contains(status)) {
                         throw ReviewUnavailable()
                     }
-                    return try decode(data, status)
+                    return try decode(data, status, service: service)
                 } catch is CancellationError { throw CancellationError() } catch let p as Problem {
                     throw p
                 } catch let u as URLError {

@@ -19,6 +19,25 @@ import AppKit
                 to: location.appendingPathComponent("tab\(number).png"))
             print("PASS", Preferences.tabs[number])
         }
+        for provider in [Provider.deepseek, .openai, .custom, .qwen, .go, .bedrock] {
+            let item = provider == .go ? ModelService.legacy : ModelService(provider)
+            let host = NSHostingView(rootView: ServiceEditor(store: owner.services, item: item))
+            win.contentView = host
+            win.setContentSize(host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+            let bounds = host.bounds
+            precondition(bounds.width <= 550 && bounds.height < 550)
+            let bitmap = host.bitmapImageRepForCachingDisplay(in: bounds)!
+            host.cacheDisplay(in: bounds, to: bitmap)
+            try! bitmap.representation(using: .png, properties: [:])!.write(
+                to: location.appendingPathComponent(provider.rawValue + ".png"))
+            print("PASS", provider.preset.title, bounds.size)
+        }
+        owner.menuNeedsUpdate(owner.menu)
+        let services = owner.menu.items.first { $0.title.hasPrefix("模型服务") }?.submenu
+        precondition(services?.items.first?.representedObject as? UUID == ModelService.legacy.id)
+        precondition(services?.items.last?.title == "管理模型服务…")
         let (lost, gained) = Changes.mark("想看📚月亮", "想看📚星星")
         precondition(lost.count == 2 && gained.count == 2)
         let attributed = Changes.render("想看📚月亮", lost, true)

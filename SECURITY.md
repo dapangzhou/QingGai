@@ -10,13 +10,14 @@
 | --- | --- |
 | 定位输入框 | 通过 macOS 辅助功能接口检查前台应用、窗口、焦点和编辑区。识别的应用标识见 [Composer](Sources/Composer.swift)。系统控制权限本身可能很宽，请只授权你信任的构建。 |
 | 预览上文 | 在本机读取当前聊天区可访问的文字，筛选和预览，不向模型发送。应用改版、加载不全和复杂布局可能影响范围判断。 |
-| 主动优化 | 发送整理后的草稿、选取的历史片段和已启用的匹配偏好。复核还会携带第一版候选。服务端会收到认证信息和请求标识。 |
+| 主动优化 | 发送整理后的草稿、选取的历史片段和已启用的匹配偏好。复核还会携带第一版候选。服务端会收到认证信息。仅 OpenCode Go 会附带轻改的会话标识。 |
+| 测试连接 | 仅发送认证信息、指定模型和固定的 Ping 测试内容。可能计费。 |
 | 写回 | 检查目标和原稿，临时借用系统剪贴板，完成后尝试恢复。其他剪贴板工具可能长期保留这些文字。 |
 | 本机留存 | 钥匙串保存服务凭据。应用偏好保存设置、敏感词、表达偏好和用量统计。草稿对比版本在进程内短时保留。状态文件包含版本、动作和状态等信息。 |
 
-模型请求的目标是 `https://opencode.ai/inference/go/openai/v1/chat/completions`，模型为 `deepseek-v4.1-flash`。有关远端处理和保留期限，请在启用前核对提供方条款。代码见 [Engine](Sources/Engine.swift) 与 [Context](Sources/Context.swift)。
+请求只发往用户选定的 HTTPS 接口，轻改拒绝 HTTP 重定向。聚合平台可能自行选择下游服务。请先核对域名、服务条款和保留期限。服务名称、模型和地址等元数据存于本机偏好，不能填写密钥。每个配置有独立的钥匙串账户，更改服务地址需新建配置。旧版 OpenCode Go 沿用原账户。参见 [服务配置](Sources/Services.swift)、[协议处理](Sources/ModelAPI.swift)、[Engine](Sources/Engine.swift) 与 [Context](Sources/Context.swift)。
 
 - `Shift` 单击只跳过上文，草稿和适用的表达偏好仍会发送。要排除偏好，请在设置中关闭。
 - 本机过滤只能识别部分敏感内容。引文或代码的占位保护用于减少改写损坏，不能保证隐私。请勿输入真实密码或不允许交给第三方的资料。
-- 只有选择「从本机导入」或显式运行 `--import-opencode` 时才从 `~/.local/share/opencode/auth.json` 读取凭据。请勿提交这个文件。
+- 只有选择「从本机 OpenCode 导入」或显式运行 `--import-opencode` 时才从 `~/.local/share/opencode/auth.json` 读取凭据。请勿提交这个文件。
 - `bash test.sh` 使用离线测试。直接运行正式程序的 `--verify-engine` 或 `--verify-context` 会调用真实模型并可能产生费用。

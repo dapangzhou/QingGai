@@ -65,7 +65,7 @@ enum Privacy {
     }
     private static let danger = try! NSRegularExpression(
         pattern:
-            #"(?i)(?:oc_sk_|sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|glpat-|xapp-)[a-z0-9_\-]{10,}|-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----|(?:Bearer|Basic)\s+[A-Za-z0-9_.+/\-]{10,}|(?:password|passwd|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|client[_ -]?secret|authorization|session[_ -]?id|cookie|密钥|验证码|密码|令牌|口令|私钥)\s*["'“]?\s*[:=：]\s*["'“]?[^\s，。；]{4,}|\beyJ[\w\-]{6,}\.eyJ[\w\-]+\.[\w\-]+"#
+            #"(?i)(?:oc_sk_|gsk_|hf_|ABSK|nvapi-|pplx-|xai-|sk-(?:proj-)?|gh[pousr]_|github_pat_|xox[baprs]-|AIza|AKIA|glpat-|xapp-)[a-z0-9_\-]{10,}|-----BEGIN (?:[A-Z ]+)?PRIVATE KEY-----|(?:Bearer|Basic)\s+[A-Za-z0-9_.+/\-]{10,}|(?:password|passwd|access[_ -]?token|refresh[_ -]?token|api[_ -]?key|client[_ -]?secret|authorization|session[_ -]?id|cookie|密钥|验证码|密码|令牌|口令|私钥)\s*["'“]?\s*[:=：]\s*["'“]?[^\s，。；]{4,}|\beyJ[\w\-]{6,}\.eyJ[\w\-]+\.[\w\-]+"#
     )
     static func secret(_ text: String) -> Bool {
         let clean = text.replacingOccurrences(of: "\u{200b}", with: "").replacingOccurrences(

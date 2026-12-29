@@ -20,6 +20,7 @@ bash test.sh lab
 | 应用生命周期、请求和回填 | [App](Sources/App.swift)、[Composer](Sources/Composer.swift) |
 | 读取当前聊天、过滤和选择上文 | [Transcript](Sources/Transcript.swift)、[Context](Sources/Context.swift) |
 | 任务判断、构造请求、检查改写 | [Policy](Sources/Policy.swift)、[Engine](Sources/Engine.swift)、[Audit](Sources/Audit.swift) |
+| 服务配置、钥匙串与请求协议 | [Services](Sources/Services.swift)、[ServiceSettings](Sources/ServiceSettings.swift)、[ModelAPI](Sources/ModelAPI.swift) |
 | 星光、动效与位置 | [Panel](Sources/Panel.swift)、[Mist](Sources/Mist.swift)、[Placement](Sources/Placement.swift)、[Ribbon](Sources/Ribbon.swift) |
 | 单次选项、设置与原文对比 | [ControlDeck](Sources/ControlDeck.swift)、[DeckView](Sources/DeckView.swift)、[Preferences](Sources/Preferences.swift)、[Comparison](Sources/Comparison.swift) |
 | 独立动效样机 | [动画实验室](动画实验室/使用说明.md) |

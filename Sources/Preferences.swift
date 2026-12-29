@@ -35,6 +35,12 @@ private struct LocalEditor: View {
 }
 @MainActor struct Preferences: View {
     let owner: QingGai
+    @ObservedObject var services: ServiceStore
+    init(owner: QingGai, tab: Int = 0) {
+        self.owner = owner
+        services = owner.services
+        _tab = State(initialValue: tab)
+    }
     static let tabs = ["常规设置", "模型服务", "上下文", "表达偏好", "隐私安全", "快捷键", "外观与动画", "使用统计", "关于轻改"]
     static let symbols = [
         "gearshape", "cpu", "bubble.left.and.bubble.right", "person.crop.circle", "lock.shield", "keyboard",
@@ -67,7 +73,7 @@ private struct LocalEditor: View {
                         in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading) {
                         Text("轻改").font(.title3.bold())
-                        Text("版本 3.6.1").foregroundStyle(.secondary).font(.caption)
+                        Text("版本 3.7.0").foregroundStyle(.secondary).font(.caption)
                     }
                 }.padding(10).padding(.bottom, 12)
                 ForEach(0..<Self.tabs.count, id: \.self) { i in
@@ -88,7 +94,7 @@ private struct LocalEditor: View {
                     }.buttonStyle(.plain)
                 }
                 Spacer()
-                Label("OpenCode Go", systemImage: "bolt.circle").font(.caption).foregroundStyle(.secondary)
+                Label(services.list.current?.name ?? "未启用服务", systemImage: "bolt.circle").lineLimit(1).font(.caption).foregroundStyle(.secondary)
                     .padding(10)
             }.padding(12).frame(width: 177).background(.thinMaterial)
             Divider()
@@ -98,6 +104,9 @@ private struct LocalEditor: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.background(Color(nsColor: .windowBackgroundColor)).tint(.indigo).frame(
             minWidth: 734, minHeight: 532)
+            .onChange(of: services.openSettings, initial: true) { _, open in
+                if open { tab = 1; services.openSettings = false }
+            }
     }
     func hint(_ s: String) -> some View {
         Text(s).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -138,16 +147,7 @@ private struct LocalEditor: View {
                 }
             }
         case 1:
-            Section("当前服务") {
-                LabeledContent("提供方", value: "OpenCode Go")
-                LabeledContent("模型", value: "DeepSeek V4.1 Flash")
-                LabeledContent("模型标识", value: Engine.model)
-                LabeledContent("凭据") { Button("管理钥匙串密钥…") { owner.configure() } }
-            }
-            Section("请求方式") {
-                hint("只使用上述模型。没有备用服务，不调用 ChatGPT 订阅。轻改会把草稿、选中的上文和匹配的偏好发给 OpenCode Go。未联网或额度不足时，原稿会留在输入框。")
-                hint("极速和智能各请求一次。深度模式会把候选改写发回同一模型复核一次。服务端处理时长会随输入长度和网络变化。")
-            }
+            ServiceSettings(store: services)
         case 2:
             Section("当前聊天") {
                 Toggle("允许参考当前聊天上文", isOn: inverted($off))
@@ -234,7 +234,7 @@ private struct LocalEditor: View {
             }
         default:
             Section {
-                Label("轻改 3.6.1", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
+                Label("轻改 3.7.0", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
                 Text("在当前聊天里写清楚你真正想问的问题。")
                 hint("轻改只更新草稿，发送由你决定。它是独立的 Mac 菜单栏工具。")
             }

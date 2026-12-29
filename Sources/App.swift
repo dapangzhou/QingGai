@@ -17,7 +17,7 @@ import ServiceManagement
                     guard ["小王子", "18", "45"].allSatisfy({ answer.contains($0) }) else {
                         throw Problem("测试背景未完全保留")
                     }
-                    print("PASS", Engine.model, answer.count, "characters"); exit(0)
+                    print("PASS", ServiceList.load().current?.model ?? "—", answer.count, "characters"); exit(0)
                 } catch { print("FAIL", error.localizedDescription); exit(1) }
             }
             RunLoop.main.run(); return
@@ -34,7 +34,7 @@ import ServiceManagement
                         throw Problem("抽检未通过")
                     }
                     print(
-                        "PASS", Engine.model, Int(Date().timeIntervalSince(start) * 1000), "ms", answer.count,
+                        "PASS", ServiceList.load().current?.model ?? "—", Int(Date().timeIntervalSince(start) * 1000), "ms", answer.count,
                         "characters")
                     exit(0)
                 } catch { print("FAIL", error.localizedDescription); exit(1) }
@@ -60,6 +60,7 @@ import ServiceManagement
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }
     }
+    let services = ServiceStore()
     let hot = Hotkey()
     let ui = Floating()
     let passive = PassiveComposer()
@@ -111,7 +112,7 @@ import ServiceManagement
     var lastSession: (field: Composer, id: UUID)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
-        status.button?.toolTip = "轻改 3.6.1 · 优化 ChatGPT 提示词"
+        status.button?.toolTip = "轻改 3.7.0 · 优化 ChatGPT 提示词"
         menu.delegate = self; status.menu = menu
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
@@ -212,7 +213,7 @@ import ServiceManagement
     }
     func diagnose(_ ready: Bool) {
         let value =
-            "version=3.6.1\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+            "version=3.7.0\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
         if value == lastState { return }; lastState = value
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/QingGai")
@@ -357,6 +358,7 @@ import ServiceManagement
             let draft =
                 preview ? String(TextPolicy.plain(input).prefix(16000)) : try TextPolicy.validate(input)
             guard !c.embedded else { throw Problem("请用纯文本草稿，暂不处理嵌入对象") }
+            let service = services.list.current
             let global = HistoryOptions.current
             var requested = options ?? prior?.options ?? .current
             if preview { requested.history = global; requested.mask = nil }
@@ -420,7 +422,7 @@ import ServiceManagement
                     guard self.ticket == id, !Task.isCancelled else { return }
                     let edit = try await Engine.edit(
                         draft, style: style, id: sid, history: history, speed: speed, record: true,
-                        repeated: repeated,
+                        repeated: repeated, service: service,
                         onReview: { [weak self] in
                             guard let self, self.ticket == id, !Task.isCancelled, !self.paused,
                                 c.current(raw), stamp.matches(c), HistoryOptions.current == global
@@ -638,8 +640,20 @@ import ServiceManagement
             let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
             x.state = checked ? .on : .off; menu.addItem(x); return x
         }
-        row("轻改 3.6.1   ·   " + Speed.current.title)
-        row("OpenCode Go   ·   DeepSeek V4.1 Flash")
+        row("轻改 3.7.0   ·   " + Speed.current.title)
+        let active = services.list.current
+        let entry = row("模型服务    " + (active?.name ?? "未启用"))
+        let choices = NSMenu()
+        for item in services.list.profiles {
+            let label = item.name + "   ·   " + String(item.model.prefix(45))
+            let option = choices.addItem(withTitle: label, action: #selector(chooseService(_:)), keyEquivalent: "")
+            option.target = self; option.representedObject = item.id
+            option.state = item.id == active?.id ? .on : .off
+            option.toolTip = try? item.endpoint().host
+        }
+        if !choices.items.isEmpty { choices.addItem(.separator()) }
+        choices.addItem(withTitle: "管理模型服务…", action: #selector(configure), keyEquivalent: "").target = self
+        entry.submenu = choices
         if !ChatAccess.allowed() { row("允许轻改访问 ChatGPT…", #selector(askPermission)) }
         menu.addItem(.separator())
         row("轻改设置…", #selector(settings))
@@ -681,26 +695,13 @@ import ServiceManagement
         let a = NSAlert(); a.messageText = "轻改"; a.informativeText = text;
         NSApp.activate(ignoringOtherApps: true); a.runModal()
     }
+    @objc func chooseService(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID else { return }
+        do { try services.select(id) } catch { info(error.localizedDescription) }
+    }
     @objc func configure() {
-        let a = NSAlert(); a.messageText = "OpenCode Go 密钥";
-        a.informativeText = "存储在本机登录钥匙串中。可直接从本机 OpenCode 导入，或粘贴新密钥。"
-        let f = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 27));
-        f.placeholderString = "输入新密钥"; a.accessoryView = f
-        for t in ["保存", "从本机导入", "取消", "移除密钥"] { a.addButton(withTitle: t) }
-        NSApp.activate(ignoringOtherApps: true)
-        let response = a.runModal(); defer { f.stringValue = "" }
-        do {
-            if response == .alertFirstButtonReturn {
-                try Vault.save(f.stringValue)
-            } else if response == .alertSecondButtonReturn {
-                try Vault.importGo()
-            } else if response.rawValue == 1003 {
-                info(Vault.remove() ? "已移除轻改的密钥副本" : "移除失败"); return
-            } else {
-                return
-            }
-            info("密钥已保存至钥匙串")
-        } catch { info(error.localizedDescription) }
+        settings()
+        services.openSettings = true
     }
     @objc func optimizeSelection(
         _ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
@@ -709,11 +710,11 @@ import ServiceManagement
             error.pointee = "请选择要改写的文字"; return
         }
         serviceActive = true; defer { serviceActive = false }
-        let style = Style.current, speed = Speed.current
+        let style = Style.current, speed = Speed.current, service = services.list.current
         var result: Result<EditOutcome, Error>?
         let job = Task { @MainActor in
             do {
-                result = .success(try await Engine.edit(raw, style: style, speed: speed, record: true))
+                result = .success(try await Engine.edit(raw, style: style, speed: speed, record: true, service: service))
             } catch { result = .failure(error) }
         }
         let deadline = Date().addingTimeInterval(110)

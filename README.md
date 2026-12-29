@@ -2,9 +2,9 @@
 
 在 Mac 版 ChatGPT 的普通聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 
-**[下载轻改 3.6.1 安装包（DMG）](https://github.com/dapangzhou/QingGai/releases/download/v3.6.1/QingGai-3.6.1-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v3.6.1)
+**[下载轻改 3.7.0 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v3.7.0/QingGai-3.7.0-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.0)
 
-Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。本版使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。该安装包使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
 [English](docs/english.md) · [完整使用说明](使用说明.md) · [语义评估](docs/evaluation.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
 
@@ -12,7 +12,9 @@ Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖�
   <img src="docs/images/toolbar.png" width="620" alt="鼠标悬停在紫色星光上，展开仅草稿、上文和优化工具栏">
 </p>
 
-> **需要自己的 OpenCode Go 密钥。** 优化使用 DeepSeek V4.1 Flash，按你的 OpenCode Go 账户计量。预览上文在本机完成。点击优化时，草稿、选中的上文和适用的表达偏好会发给 OpenCode Go。轻改不会自动发送 ChatGPT 消息。
+> **3.7.0 支持多家模型服务。** 可使用自己的 DeepSeek、智谱、通义千问、MiniMax、OpenAI、Claude、Gemini 等平台 API Key。共 30 个预设入口和 3 种自定义协议，详见[配置说明](使用说明.md)。升级后可继续使用原来的 OpenCode Go 配置。
+>
+> 优化时会把草稿、选中的上文和适用的表达偏好发给所选平台，按对应账号计量。预览上文在本机完成。轻改不会自动发送 ChatGPT 消息。
 
 ## 它会怎么改
 
@@ -42,6 +44,12 @@ Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖�
 
 以上图片均来自内置演示和离线界面测试，文字为虚构示例。
 
+## 快速上手
+
+1. 打开菜单栏魔法棒 → 轻改设置 → 模型服务，点击「添加服务」。
+2. 选择签发密钥的平台，核对地区和模型 ID，填入自己的 API Key。可先点「测试连接」，这会发送一条可能计费的固定请求。
+3. 点击「保存并启用」，回到 ChatGPT 输入框，写好草稿后点击星光。以后可从菜单栏「模型服务」切换配置。
+
 ## 从源码安装
 
 面向 **Apple 芯片 Mac**，构建目标为 macOS 14 或更高版本。需要含 macOS SDK 的 Xcode 或命令行工具、Git 和 ChatGPT 桌面应用。界面为简体中文。桌面应用的版本和界面结构会影响输入框识别。
@@ -55,7 +63,7 @@ bash build.sh "$HOME/Applications/轻改.app" && open "$HOME/Applications/轻改
 ```
 
 1. 在菜单栏找到魔法棒，打开「轻改设置 → 常规设置」，按系统提示允许轻改控制 ChatGPT。系统支持分应用授权时，只选 ChatGPT。
-2. 打开「模型服务 → 管理钥匙串密钥」，填入自己的 [OpenCode Go](https://opencode.ai/go) 密钥，或主动选择从本机 OpenCode 导入。密钥副本保存在 macOS 钥匙串中。
+2. 进入「模型服务 → 添加服务」，选平台、核对模型、填入 API Key，点「保存并启用」。可以先用「测试连接」发一条可能计费的固定请求。旧的 OpenCode Go 配置可直接编辑。密钥分别保存在 macOS 钥匙串中。
 3. 点回普通聊天输入框，输入「帮我比较跑步和游泳，两句话，别替我选」。点紫色星光，核对改写后再自行发送。
 
 还没有密钥也能试用。「轻改设置 → 外观与动画」里提供本机模拟输入框。构建或运行离线测试均不需要密钥。
