@@ -42,7 +42,7 @@ struct GlassSurface: ViewModifier {
     var cache = LocalCache()
     var scope = UUID()
     var library = LibraryStore()
-    var sourceDocument: Int?
+    var sourceDocument: String?
     var pending: Delivery?
     var original = ""
     var questions: [Question] { Question.ask(draft, deep: true, answers: answers) }

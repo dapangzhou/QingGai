@@ -1,17 +1,23 @@
 import AppKit
 import SwiftUI
 
-struct SelectionGuard {
+// AX ranges are UTF-16 offsets. A caret is a real snapshot, distinct from missing AX data.
+struct SelectionGuard: Equatable {
     let range: NSRange
     let text: String
     init?(_ c: Composer, _ raw: String) {
-        guard let r = c.selectedRange, r.length > 0, let a = Range(r, in: raw), let s = c.selection,
-            s == String(raw[a])
+        self.init(range: c.selectedRange, text: c.selection, raw: raw)
+    }
+    init?(range: NSRange?, text: String?, raw: String) {
+        guard let range, range.location >= 0, range.length >= 0,
+            range.location <= raw.utf16.count, range.length <= raw.utf16.count - range.location,
+            let span = Range(range, in: raw), raw[span].utf16.elementsEqual((text ?? "").utf16)
         else { return nil }
-        range = r; text = s
+        self.range = range
+        self.text = text ?? ""
     }
     func valid(_ c: Composer, _ raw: String) -> Bool {
-        c.current(raw) && c.selectedRange == range && c.selection == text && !c.embedded
+        c.current(raw) && SelectionGuard(c, raw) == self && !c.embedded
     }
 }
 struct HeldResult {
@@ -24,6 +30,7 @@ struct HeldResult {
             ("版本", Self.candidate ? "4.0.0 · 候选" : "4.0.0"),
             ("ChatGPT 授权", ChatAccess.allowed(host: "com.openai.chat") ? "可用" : "未确认"),
             ("Codex 授权", ChatAccess.allowed(host: "com.openai.codex") ? "可用" : "未确认"), ("输入框", lastFocus),
+            ("上次目标检查", standalone ? "独立模式不回填" : lastDestination),
             ("上文", contextState), ("模型设置", services.list.current == nil ? "未启用" : "已选择配置"),
             ("上一次动作", lastEvent), ("重连次数", String(reconnects)),
             ("快捷键", standalone ? "独立模式未启用" : hot.enabled ? "已注册" : "切回目标应用后检查"),
@@ -40,7 +47,7 @@ struct HeldResult {
         }
     }
     func openStudio(
-        _ page: Int, seed: String? = nil, doc: Int? = nil, result: String = "", note: String = "",
+        _ page: Int, seed: String? = nil, doc: String? = nil, result: String = "", note: String = "",
         context: History = .empty("独立工作台"), speed: Speed? = nil
     ) {
         if studio.working && seed != nil { message("请先完成工作台中的任务"); return }

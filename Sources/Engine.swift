@@ -75,7 +75,7 @@ enum Engine {
         if Fit.contains(draft, "安排|布局|种植|规划|设计") && !plan.intent.brief {
             sys += "\n设计或安排任务优先说明已知限制、可行布局或实施顺序和必要取舍，优先利用现有信息给出有用答案。无关细节不追问。"
         }
-        if draft.contains("留空") || draft.contains("空着") {
+        if BlankFields(RequestText.visible(source.masked)).active {
             sys += "\n留空是一项明确要求。原样写出留空的字段和指令，要求最终回答在该字段后保持空白，不填待定等占位文字，不要求对方追问。"
         }
         if history.count > 0 {
@@ -216,7 +216,7 @@ enum Engine {
                 let req = try packet.request(id, key: key, second: review)
                 try Task.checkCancellation()
                 if review != nil {
-                    if await onReview?() == false { throw Problem("草稿或设置已变化，停止复核") };
+                    if await onReview?() == false { throw ReviewUnavailable() }
                     try Task.checkCancellation()
                 }
                 do {
@@ -274,6 +274,8 @@ enum Engine {
         try Task.checkCancellation()
         let source = Material(draft),
             plan = Plan.build(draft, style: style, speed: speed, history: history, repeated: repeated)
+        let editable = RequestText.visible(source.masked)
+        let blanks = BlankFields(editable)
         struct Candidate {
             let outcome: EditOutcome
             let length: Int, risk: Int, excess: Int, fallback: Bool
@@ -291,11 +293,6 @@ enum Engine {
                 throw Problem("结果未通过安全检查，已保留原稿")
             }
             if TextPolicy.sameContent(draft, restored) { return original }
-            if (draft.contains("留空") || draft.contains("空着"))
-                && (!Fit.contains(restored, "留空|空着") || Fit.contains(restored, "向用户确认|请先询问|请先确认|请提供"))
-            {
-                return original
-            }
             let meta =
                 #"(?i)^(?:KEEP$|ORIGINAL$|REVISE\b|好的[，,！!]|当然可以|以下是|这是(?:你|改写)|优化后(?:的提示词)?[：:]|改写后[：:]|答案[：:]|答[：:]|作为(?:一个)?AI|sure[,!]|here(?:'s| is)|the answer is|i (?:can|cannot|will) |[\x60]{3}|<think>|【(?:提示词|优化版)】)"#
             func has(_ s: String, _ pattern: String) -> Bool {
@@ -322,7 +319,12 @@ enum Engine {
             {
                 return nil
             }
-            let old = RequestText.visible(source.masked), new = RequestText.visible(body)
+            let old = editable, new = RequestText.visible(body)
+            if blanks.lost(in: new) {
+                return Candidate(
+                    outcome: EditOutcome(text: draft, warnings: ["留空要求可能被改变，已保留原稿"], decision: "原稿"),
+                    length: original.length, risk: 0, excess: 0, fallback: false)
+            }
             let size = plan.length.size, n = new.count
             if n > max(900, size * 5) { return nil }
             if old == new && source.hasParts { return original }
@@ -362,7 +364,7 @@ enum Engine {
         func selected(_ c: Candidate) -> EditOutcome {
             c.fallback ? original.outcome : c.outcome
         }
-        if maxCalls < 2 || !Guidance.shouldReview(speed, draft, first.risk, history)
+        if maxCalls < 2 || !Guidance.shouldReview(speed, risk: first.risk)
             || first.outcome.decision == "原稿"
         {
             return selected(first)
@@ -392,7 +394,7 @@ enum Engine {
             guard verdict.hasPrefix("REVISE\n"),
                 let second = try inspect(String(verdict.dropFirst(7)), "复核修订")
             else { return pending() }
-            if second.outcome.decision == "原稿" { return original.outcome }
+            if second.outcome.decision == "原稿" { return second.outcome }
             if first.fallback && second.fallback { return original.outcome }
             if first.fallback { return selected(second) }
             if second.fallback { return selected(first) }

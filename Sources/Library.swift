@@ -84,7 +84,7 @@ enum SafeFile {
     @Published var suggestion = ""
     private var loaded = false
     private var observed = [String: Int]()
-    private var bindings = [Int: UUID]()
+    private var bindings = [String: UUID]()
     var book: Notebook? { data.books.first { $0.id == selected } }
     var items: [SavedText] {
         (book?.saves ?? data.history).filter { ($0.expires ?? .distantFuture) > Date() }
@@ -134,8 +134,8 @@ enum SafeFile {
             if observed[value] == 2 && !data.preferences.contains(value) { suggestion = value }
         }
     }
-    func bind(_ document: Int) { bindings[document] = selected }
-    func match(_ document: Int?) -> Notebook? {
+    func bind(_ document: String) { bindings[document] = selected }
+    func match(_ document: String?) -> Notebook? {
         guard let document, let id = bindings[document] else { return nil }
         return data.books.first { $0.id == id }
     }

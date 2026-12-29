@@ -1,33 +1,6 @@
 import AppKit
 import SwiftUI
 
-// All IDs are in memory and are discarded along with the attached editor.
-struct ThreadStamp {
-    let composer: Composer
-    private let container: AXUIElement?
-    let document: Int?
-    var identified: Bool { document != nil && container != nil }
-    init(_ c: Composer) {
-        composer = c; container = Transcript.container(c.field)
-        document = Self.id(c)
-    }
-    static func id(_ c: Composer) -> Int? {
-        guard let s = AX.attr(c.window, "AXDocument") as? String,
-            s.range(
-                of: #"(?i)(?:/c/|/conversation/|/thread/|/threads/)[a-z0-9_-]{6,}"#,
-                options: .regularExpression) != nil
-        else { return nil }
-        return s.hashValue
-    }
-    func matches(_ c: Composer) -> Bool {
-        guard c.identical(to: composer), document == Self.id(c)
-        else { return false }
-        let host = Transcript.container(c.field)
-        if let container, let host { return CFEqual(container, host) }
-        return container == nil && host == nil
-    }
-}
-
 enum DeckGeometry {
     static func fit(pin: CGPoint, window: CGRect, input: CGRect, height: CGFloat) -> CGRect {
         let v = window.insetBy(dx: 6, dy: 6)

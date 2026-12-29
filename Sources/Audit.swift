@@ -452,7 +452,11 @@ enum ContextLimits {
     private static let omit = #"(?i)不变|照旧|别的|别处|不用了|不用担心|不想了|别忘|不要忘|不要漏|别漏|别丢|别忽略|别忘记|不必担心"#
     static func constraints(_ s: String) -> [String] {
         let input = RequestText.visible(Material(s).masked)
-        return RequestText.split(input.lowercased()).1.filter { !Fit.contains($0, omit) }
+        // Keep each prohibition independent in lists such as “不用水、不能插电”.
+        let separated = input.replacingOccurrences(
+            of: #"、(?=(?:也|并|且)?(?:不要|不用|不能|不得|禁止|别|勿|不可|不许))"#,
+            with: "，", options: .regularExpression)
+        return RequestText.split(separated.lowercased()).1.filter { !Fit.contains($0, omit) }
     }
     static func turns(_ h: History) -> [Int] {
         h.turns.enumerated().compactMap { constraints($0.element.user).isEmpty ? nil : $0.offset + 1 }
@@ -519,7 +523,7 @@ enum Fidelity {
     static let preview =
         #"(?i)先给我看|给我过目|先预览|先看一下|拟稿|草稿|仅供参考|暂缓|先别发|别发出|先不发|只拟|只写|\b(draft only|preview|do not (?:send|submit))\b"#
     private static let subjects = [
-        #"时间|日期|几点|周[一二三四五六日末天]|星期|上午|明天|今晚|下午|晚上|假期|日期|date\b|month\b|time\b"#,
+        #"日期|周[一二三四五六日末天]|星期|明天|今晚|假期|date\b|month\b"#, #"时间|几点|时刻|上午|下午|中午|晚上|time\b"#,
         #"预算|价钱|价格|金额|元钱|费用|成本|\d+元|budget|price"#,
         #"地点|地址|场地|位置|位于|location|venue"#,
         #"年龄|岁|个月大|age\b|old\b"#,
@@ -562,6 +566,15 @@ enum Fidelity {
         {
             notes.append("请核对转达对象和人物顺序")
         }
+        let (positive, _) = RequestText.split(b)
+        let confirmed = RequestText.split(text).0
+        for action in ["发送|发出|发给|转发|发布|公布", "提交|执行|部署", "付款|下单|购买", "删除|清空|移除"] {
+            let execute = "(?:直接|立即|马上|现在就|请代我|帮我|替我|随后|并)(?:" + action + ")"
+            if match(positive, execute) && !match(confirmed, action) {
+                notes.append("可能把草拟或建议改成了实际操作")
+                break
+            }
+        }
         if match(text, preview) && !match(b, preview) { notes.append("原本仅草拟或需先确认，请检查执行权限") }
         if match(a, scope) && !match(b, scope) && !match(b, #"只|仅|先|only|just"#) {
             notes.append("仅限本次操作的范围可能丢失")
@@ -591,6 +604,18 @@ enum Fidelity {
         if match(text, undecided) {
             let userClauses = clauses(text).suffix(90)
             let output = clauses(b)
+            // A weekday and a time of day are independent. A confirmed date cannot
+            // establish a time suggested only by the assistant (and vice versa).
+            let timeValues = #"清晨|早上|上午|中午|正午|下午|傍晚|晚上|[一二两三四五六七八九十0-9]{1,3}点|[0-9]{1,2}[:：][0-9]{2}"#
+            let pending = #"(?:时间|几点|时刻).{0,8}(?:未定|待定|还没定|尚未|未确定|没确定|未确认|没确认|待确认|待敲定)"#
+            if let latest = userClauses.reversed().first(where: {
+                match($0, "时间|几点|时刻") || match($0, timeValues)
+            }), match(latest, pending),
+                !output.contains(where: { match($0, pending) || match($0, "时间.{0,5}(?:空着|留空)") }) ||
+                    output.contains(where: { match($0, timeValues) && !match($0, undecided) })
+            {
+                notes.append("具体时间尚未确认，请核对是否遗漏或擅自补入")
+            }
             for key in subjects where match(text, key) && match(b, key) {
                 guard
                     let latest = userClauses.reversed().first(where: {
@@ -601,14 +626,21 @@ enum Fidelity {
                 let changed = output.contains { part in
                     match(part, key) && !match(part, undecided)
                         && !match(
-                            part, #"先确认|需确认|先询问|再决定|视情况|是否|待确认|若|尚不|并未|不写|别提|不提|不要|未必|还不|暂不|暂时不|\bask\b"#)
+                            part, #"先确认|需确认|先询问|再决定|视情况|是否|待确认|若|待定|空着|留空|尚不|并未|不写|别提|不提|不要|未必|还不|暂不|暂时不|\bask\b"#)
                 }
                 if changed { notes.append("某项假设或待定条件可能被写成了事实"); break }
             }
         }
         if plan.length.follow {
+            // A cheap review shortcut must still notice a changed or dropped ordinal.
+            let ordinal = #"第[一二三四五六七八九十0-9]+(?=[个项种条版套])"#
+            if match(a, "只采纳|只同意|只接受|仅采用|只采用|仅采纳"),
+                Set(TextPolicy.matches(a, ordinal)) != Set(TextPolicy.matches(b, ordinal))
+            {
+                notes.append("请核对所选方案的序号")
+            }
             let fresh = prior.last ?? ""
-            if match(fresh, #"只采纳|只同意|只接受|仅采用|只采用|仅采纳"#) {
+            if match(a + "\n" + fresh, #"只采纳|只同意|只接受|仅采用|只采用|仅采纳"#) {
                 let rest = h.turns.map { $0.assistant }.joined(separator: "\n")
                 let asserted = [
                     #"每天|每周|周更|周[一二三四五六日]|每月|每晚|上午|下午|明天|点钟"#, #"答应|保证|承诺|已决定|已经|安排在|已确认"#,
@@ -620,5 +652,60 @@ enum Fidelity {
             }
         }
         return notes
+    }
+}
+
+// A blank is an output instruction, not an invitation to guess or request a value.
+// Work on editable text only. Never turn a quote or an assistant suggestion into a rule.
+struct BlankFields {
+    private static let marker = #"留空(?!间|位|格|隙|地)(?:白)?|空着|保持空白"#
+    private static let negative = #"(?:不(?:要|能|许|可|得|用)?|别|禁止|勿)(?:再|把.{1,12})?(?:先|暂时)?(?:留空|空着|保持空白)"#
+    private static let qualifier = #"(?:这一?栏|一栏|栏位|字段|一项|先|暂时|暂且|暂|请|均|都|仍|也|继续|[:：\s])+$"#
+    private(set) var fields = Set<String>()
+    private(set) var active = false
+    private var refused = Set<String>()
+    init(_ input: String) {
+        guard Fit.contains(input, Self.marker) else { return }
+        for clause in Fidelity.clauses(input) {
+            guard let marker = clause.range(of: Self.marker, options: .regularExpression) else { continue }
+            let negated = Fit.contains(clause, Self.negative)
+            if !negated { active = true }
+            let prefix = String(clause[..<marker.lowerBound])
+                .replacingOccurrences(of: #"(?:不要|不能|不得|不许|禁止|勿|别|不可|不用|不)(?:再)?(?=把|$)"#,
+                    with: "", options: .regularExpression)
+                .replacingOccurrences(of: Self.qualifier, with: "", options: .regularExpression)
+            for item in prefix.components(separatedBy: CharacterSet(charactersIn: "、和与及")) {
+                let name = item.replacingOccurrences(
+                    of: #"^(?:请|把|将|让|其中|并|且|关于|先|暂时|要|需要|给|\s)+"#, with: "", options: .regularExpression)
+                if negated {
+                    refused.insert(String(name.suffix(8)))
+                } else if !name.isEmpty {
+                    fields.insert(String(name.suffix(8)))
+                }
+            }
+        }
+    }
+
+    func lost(in output: String) -> Bool {
+        guard active || !refused.isEmpty else { return false }
+        let next = BlankFields(output)
+        guard active == next.active, refused == next.refused else { return true }
+        guard active else { return false }
+        let clauses = Fidelity.clauses(output)
+        guard fields.count <= 64, next.fields.count == fields.count else { return true }
+        for field in fields {
+            guard next.fields.contains(where: { $0.hasSuffix(field) }) else { return true }
+            for part in clauses where part.contains(field) {
+                let positive = RequestText.split(part).0
+                if Fit.contains(positive, #"向用户确认|请先询问|请先确认|请提供|请补充|追问|待定|待填|待确认|待补充"#) {
+                    return true
+                }
+                let literal = NSRegularExpression.escapedPattern(for: field)
+                if Fit.contains(positive, literal + #"(?:\s*[:：]|定为|改为|填写|填入|写成|设为|为)\s*(?!留空|空着|保持空白)\S+"#) {
+                    return true
+                }
+            }
+        }
+        return fields.isEmpty && Fit.contains(output, "向用户确认|请先询问|请先确认|请提供")
     }
 }

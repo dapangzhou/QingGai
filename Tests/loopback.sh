@@ -41,6 +41,6 @@ with http.server.HTTPServer(('127.0.0.1',0),Test) as server:
  t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
  try:subprocess.run([sys.argv[1],str(server.server_port)],check=True,timeout=45)
  finally:server.shutdown();t.join()
-assert calls==['normal','stream','review','review','busy','busy','interrupt','redirect','missing','rate','auth'],calls
-print('PASS 11 local requests, zero credential headers, no redirect or silent retry')
+assert calls==['normal','stream','review','review','busy','busy','detached','interrupt','redirect','missing','rate','auth'],calls
+print('PASS 12 local requests, detached review skipped, zero credential headers, no redirect or silent retry')
 PY

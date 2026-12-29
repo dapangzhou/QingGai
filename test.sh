@@ -46,6 +46,7 @@ run_group() {
             run_test ContextChecks "${core[@]}" Sources/{Composer,Transcript}.swift
             run_test UpgradeChecks "${core[@]}"
             run_test V4Checks "${core[@]}"
+            run_test RevisionChecks "${core[@]}"
             run_test StreamChecks "${core[@]}"
             ;;
         quality) run_test QualityChecks "${core[@]}" ;;
@@ -55,7 +56,7 @@ run_group() {
         mist) run_test MistChecks "${ui[@]}" ;;
         placement) run_test PlacementChecks "${ui[@]}" ;;
         interaction) run_test InteractionChecks "${ui[@]}" Sources/Playground.swift ;;
-        deck) run_test DeckChecks Sources/*.swift ;;
+        deck) run_test DestinationChecks Sources/*.swift; run_test DeckChecks Sources/*.swift ;;
         views) run_test Views Sources/*.swift; run_test StudioChecks Sources/*.swift ;;
         lab)
             echo "==> MotionLab"

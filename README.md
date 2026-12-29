@@ -1,6 +1,6 @@
 # 轻改 · QingGai
 
-> 当前分支为 **4.0.0 本地候选版**。请先看[候选版指南](docs/v4/候选版指南.md)、[验收结果](docs/v4/交付核对表.md)或 [English preview guide](docs/v4/Preview.md)。下方安装包和操作说明对应已发布的 3.7.1。
+> 当前分支为 **4.0.0 候选版 Build 15**。请先看[候选版指南](docs/v4/候选版指南.md)、[本轮验收结果](docs/v4/Build15.md)或 [English preview guide](docs/v4/Preview.md)。下方安装包和操作说明对应已发布的 3.7.1。
 
 在 Mac 版 ChatGPT 或 Codex 的聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 

@@ -153,7 +153,7 @@ struct Composer {
     }
     func current(_ raw: String) -> Bool {
         guard let t = Composer.active(), identical(to: t), let s = t.value else { return false }
-        return s == raw
+        return s.utf16.elementsEqual(raw.utf16)
     }
     // Only Select All and Paste are emitted, to the originating ChatGPT process.
     private func command(_ code: CGKeyCode) throws {
@@ -167,9 +167,9 @@ struct Composer {
         down.flags = [.maskCommand]; up.flags = [.maskCommand]
         down.postToPid(pid); up.postToPid(pid)
     }
-    @MainActor func replace(raw: String, with text: String, validate: () -> Bool = { true }) async throws
-        -> String
-    {
+    @MainActor func replace(
+        raw: String, with text: String, validate: () -> Bool, selectionUnchanged: () -> Bool
+    ) async throws -> String {
         try Task.checkCancellation()
         guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
         let mode = UserDefaults.standard.integer(forKey: "v4.write")
@@ -179,7 +179,7 @@ struct Composer {
             direct.boolValue,
             (AX.attr(field, "AXRole") as? String) == "AXTextArea", AX.classes(field).isEmpty
         {
-            guard current(raw), validate(), !embedded else { throw Problem("目标已变化") }
+            guard current(raw), validate(), selectionUnchanged() else { throw Problem("目标已变化") }
             let rc = AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString)
             if rc == .success {
                 try await Task.sleep(nanoseconds: 320_000_000)
@@ -189,17 +189,17 @@ struct Composer {
         }
         guard mode != 2 else { throw Problem("隐私优先，未借用剪贴板，请手动复制") }
         let backup = try ClipboardSnapshot()
-        guard validate(), current(raw), !embedded else { throw Problem("回填目标已改变") }
+        guard validate(), current(raw), selectionUnchanged() else { throw Problem("回填目标已改变") }
         try command(0)
         var selected = false
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 25_000_000)
-            guard current(raw) else { throw Problem("草稿已变，未覆盖") }
+            guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
             if let s = selection, !TextPolicy.plain(s).isEmpty, s == raw {
                 selected = true; break
             }
         }
-        guard selected, let s = selection, TextPolicy.sameContent(s, raw), current(raw) else {
+        guard selected, let s = selection, s == raw, current(raw), validate() else {
             throw Problem("无法核对选区，请手动粘贴")
         }
         try Task.checkCancellation()
@@ -212,7 +212,7 @@ struct Composer {
         var updated: String?
         for i in 0..<16 {
             try? await Task.sleep(nanoseconds: 55_000_000)
-            guard let c = Composer.active(), identical(to: c) else { break }
+            guard let c = Composer.active(), identical(to: c) else { updated = nil; break }
             if let now = c.value, TextPolicy.sameContent(now, text) {
                 updated = now; if i >= 5 { break }
             } else {

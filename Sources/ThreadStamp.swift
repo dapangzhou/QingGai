@@ -1,0 +1,88 @@
+import AppKit
+
+// Only document attributes of the owning window and nearest web area qualify.
+// Never infer an identity from titles, message contents, sidebars, or arbitrary links.
+struct ConversationRoute: Equatable {
+    private let sources: [String?]
+    let key: String?
+
+    init(host: String, window: String?, webURL: String?, webDocument: String?) {
+        sources = [window, webURL, webDocument]
+        let present = sources.compactMap { $0 }
+        let ids = present.compactMap { Self.parse($0, for: host) }
+        // A stale window document and a web area in transition must not outvote each other.
+        key = ids.count == present.count && Set(ids).count == 1 ? ids.first : nil
+    }
+
+    private static func parse(_ address: String, for host: String) -> String? {
+        guard let parts = URLComponents(string: address, encodingInvalidCharacters: false),
+            parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
+            parts.query == nil, !address.contains("%"), !address.contains("\\")
+        else { return nil }
+        let path = parts.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        guard path.first == "", let tail = path.last, let uuid = UUID(uuidString: String(tail)),
+            uuid.uuidString.lowercased() == tail.lowercased(),
+            uuid.uuidString != "00000000-0000-0000-0000-000000000000"
+        else { return nil }
+        switch (host, parts.scheme, parts.host) {
+        case ("com.openai.chat", "https", "chatgpt.com"),
+            ("com.openai.chat", "https", "chat.openai.com"):
+            guard path.count == 3, path[1] == "c" else { return nil }
+        case ("com.openai.chat", "chatgpt", "conversation"),
+            ("com.openai.codex", "codex", "threads"):
+            guard path.count == 2 else { return nil }
+        default: return nil
+        }
+        return host + "/" + uuid.uuidString
+    }
+}
+
+struct ThreadStamp {
+    let composer: Composer
+    private let container: AXUIElement?
+    private let route: ConversationRoute
+    var document: String? { container == nil ? nil : route.key }
+    var identified: Bool { document != nil }
+    var status: String {
+        if container == nil { return "未找到会话容器，只可复制" }
+        return identified ? "会话标识已匹配" : "无法确认会话，只可复制"
+    }
+    init(_ c: Composer) {
+        composer = c
+        container = Transcript.container(c.field)
+        route = Self.route(c, from: container)
+    }
+    private static func route(_ c: Composer, from container: AXUIElement?) -> ConversationRoute {
+        func address(_ element: AXUIElement, _ name: String) -> String? {
+            guard let value = AX.attr(element, name) else { return nil }
+            return (value as? URL)?.absoluteString ?? (value as? String) ?? ""
+        }
+        var node = container
+        var webURL: String?, webDocument: String?
+        for _ in 0..<20 {
+            guard let current = node, !CFEqual(current, c.window) else { break }
+            let role = AX.attr(current, "AXRole") as? String
+            if role == "AXWebArea" {
+                webURL = address(current, "AXURL")
+                webDocument = address(current, "AXDocument")
+                break
+            }
+            if role == "AXWindow" || role == "AXSheet" || role == "AXDialog" { break }
+            node = AX.element(current, "AXParent")
+        }
+        return ConversationRoute(
+            host: NSRunningApplication(processIdentifier: c.pid)?.bundleIdentifier ?? "",
+            window: address(c.window, "AXDocument"), webURL: webURL, webDocument: webDocument)
+    }
+    // Layout continuity allows local preview. It never grants write access on its own.
+    func matches(_ c: Composer) -> Bool {
+        guard c.identical(to: composer) else { return false }
+        let current = Transcript.container(c.field)
+        switch (container, current) {
+        case (nil, nil): break
+        case let (before?, after?) where CFEqual(before, after): break
+        default: return false
+        }
+        return route == Self.route(c, from: current)
+    }
+}

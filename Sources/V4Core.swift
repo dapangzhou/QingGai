@@ -34,9 +34,8 @@ struct Guidance: Sendable {
         Fit.contains(a, "倾向|尽量|偏爱|偏好|最好|优先|更希望|稍微|尽可能") && !Fit.contains(a, "务必|必须|绝不|只能|一律|严禁")
             && Fit.contains(b, "务必|必须|绝不|只能|一律|严禁|不得|禁止|完全排除")
     }
-    static func shouldReview(_ s: Speed, _ draft: String, _ risk: Int, _ history: History) -> Bool {
-        s == .deep
-            || (s == .smart && (risk > 0 || (history.count > 0 && Fit.contains(draft, "不变|只采纳|只采用|尚未|先留空"))))
+    static func shouldReview(_ speed: Speed, risk: Int) -> Bool {
+        speed == .deep || (speed == .smart && risk > 0)
     }
     static func needsReference(_ draft: String) -> Bool {
         Fit.contains(

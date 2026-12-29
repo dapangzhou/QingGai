@@ -25,7 +25,8 @@ import Foundation
                 throw Problem("测试配置未隔离")
             }
             return try await Engine.edit(
-                draft, style: .smart, speed: speed, service: s, delivery: packet, partial: partial)
+                draft, style: .smart, speed: speed, service: s, delivery: packet, partial: partial,
+                onReview: { name != "detached" })
         }
         let normal = try await run("normal")
         precondition(normal.text.contains("demo@example.org") && !normal.text.contains("⟪隐私"))
@@ -35,6 +36,8 @@ import Foundation
         precondition(review.text == normal.text && review.decision.contains("复核"))
         let partial = try await run("busy", .deep)
         precondition(partial.warnings.contains(where: { $0.contains("复核未完成") }))
+        let held = try await run("detached", .deep)
+        precondition(held.text == normal.text && held.warnings.contains(where: { $0.contains("复核未完成") }))
         for name in ["interrupt", "redirect", "missing", "rate", "auth"] {
             do { _ = try await run(name, partial: { _ in }); fatalError("未中止 " + name) } catch let p
                 as Problem
