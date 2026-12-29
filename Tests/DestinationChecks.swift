@@ -40,6 +40,15 @@ import AppKit
         ] {
             check(route(raw).key == nil && route(web, raw).key == nil, "unsupported document")
         }
+        func unified(_ value: String?, _ mode: ChatMode?, _ url: String? = nil) -> String? {
+            ConversationRoute(host: codex, window: value, webURL: url, webDocument: nil, mode: mode).key
+        }
+        check(unified(web, .chat) != nil && unified(web, .chat) == unified(native, .chat), "unified ChatGPT")
+        check(unified(thread, .codex) != nil && unified(thread, .chat) == nil, "stale Codex route")
+        check(unified(web, .codex) == nil && unified(web, nil) == nil, "mode required")
+        check(unified(web, .chat) != unified(thread, .codex), "same UUID different modes")
+        check(unified(web, .chat) != route(web).key, "separate installations")
+        check(unified(nil, .chat) == nil && unified(web, .chat, thread) == nil, "ambiguous destination")
         let draft = "甲🌙甲"
         func snapshot(_ i: Int, _ n: Int, _ value: String?) -> SelectionGuard? {
             SelectionGuard(range: NSRange(location: i, length: n), text: value, raw: draft)
@@ -72,6 +81,23 @@ import AppKit
         check(!permitted(String(repeating: "🌙", count: 8001)), "length")
         check(!permitted("图片\u{fffc}"), "embedded content")
 
+        let scope = UUID()
+        let ticket = SelectionReturn(scope: scope, raw: "草稿", clipboard: 27)
+        func canReturn(
+            _ draft: String = "草稿", changed: Bool = false, result: String = "改写",
+            warning: Bool = false, clipboard: Int = 27, focused: Bool = true,
+            review: Bool = false, mode: Int = 0
+        ) -> Bool {
+            let output = EditOutcome(text: result, warnings: warning ? ["风险"] : [], decision: "测试")
+            return ticket.allowed(
+                scope: changed ? UUID() : scope, draft: draft, output: output,
+                clipboard: clipboard, focused: focused, review: review, writeMode: mode)
+        }
+        check(canReturn() && canReturn(mode: 1), "explicit return")
+        check(!canReturn("新稿") && !canReturn(changed: true), "stale draft or different workspace")
+        check(!canReturn(result: "草稿") && !canReturn(warning: true), "unchanged or risk")
+        check(!canReturn(clipboard: 28) && !canReturn(focused: false), "user moved on")
+        check(!canReturn(review: true) && !canReturn(mode: 2) && !canReturn(mode: 3), "privacy and review")
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         board.clearContents()

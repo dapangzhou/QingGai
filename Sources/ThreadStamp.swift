@@ -6,12 +6,19 @@ struct ConversationRoute: Equatable {
     private let sources: [String?]
     let key: String?
 
-    init(host: String, window: String?, webURL: String?, webDocument: String?) {
+    init(host: String, window: String?, webURL: String?, webDocument: String?, mode: ChatMode? = nil) {
         sources = [window, webURL, webDocument]
         let present = sources.compactMap { $0 }
-        let ids = present.compactMap { Self.parse($0, for: host) }
+        // Accept a ChatGPT address in the unified host only with a positive mode match.
+        // Keep distinct namespaces even for an identical UUID.
+        let unifiedChat = host == "com.openai.codex" && mode == .chat
+        let format = unifiedChat ? "com.openai.chat" : host
+        let ids = present.compactMap { Self.parse($0, for: format) }
         // A stale window document and a web area in transition must not outvote each other.
-        key = ids.count == present.count && Set(ids).count == 1 ? ids.first : nil
+        guard ids.count == present.count, Set(ids).count == 1, let id = ids.first,
+            !(host == "com.openai.chat" && mode == .codex)
+        else { key = nil; return }
+        key = unifiedChat ? host + "/" + id : id
     }
 
     private static func parse(_ address: String, for host: String) -> String? {
@@ -37,7 +44,7 @@ struct ConversationRoute: Equatable {
     }
 }
 
-// Mode affects rewrite guidance only. A mode label can never identify a chat.
+// Mode selects the address format and rewrite target. It never identifies a conversation by itself.
 enum ChatMode: String {
     case chat = "ChatGPT", codex = "Codex"
 
@@ -103,9 +110,11 @@ struct ThreadStamp {
         composer = c
         mode = ChatMode.detect(c)
         container = Transcript.container(c.field)
-        route = Self.route(c, from: container)
+        route = Self.route(c, from: container, mode: mode)
     }
-    private static func route(_ c: Composer, from container: AXUIElement?) -> ConversationRoute {
+    private static func route(_ c: Composer, from container: AXUIElement?, mode: ChatMode?)
+        -> ConversationRoute
+    {
         func address(_ element: AXUIElement, _ name: String) -> String? {
             guard let value = AX.attr(element, name) else { return nil }
             return (value as? URL)?.absoluteString ?? (value as? String) ?? ""
@@ -125,7 +134,7 @@ struct ThreadStamp {
         }
         return ConversationRoute(
             host: NSRunningApplication(processIdentifier: c.pid)?.bundleIdentifier ?? "",
-            window: address(c.window, "AXDocument"), webURL: webURL, webDocument: webDocument)
+            window: address(c.window, "AXDocument"), webURL: webURL, webDocument: webDocument, mode: mode)
     }
     // Layout continuity allows local preview. It never grants write access on its own.
     func matches(_ c: Composer) -> Bool {
@@ -136,6 +145,6 @@ struct ThreadStamp {
         case let (before?, after?) where CFEqual(before, after): break
         default: return false
         }
-        return route == Self.route(c, from: current) && mode == ChatMode.detect(c)
+        return route == Self.route(c, from: current, mode: mode) && mode == ChatMode.detect(c)
     }
 }

@@ -47,7 +47,7 @@ struct GlassSurface: ViewModifier {
     var pending: Delivery?
     var original = ""
     var questions: [Question] { Question.ask(draft, deep: true, answers: answers) }
-    var policy: PrivacyPolicy { PrivacyPolicy(mode, project: library.book?.privacy) }
+    var policy: PrivacyPolicy { PrivacyPolicy(mode, project: library.book?.privacy, onlyDraft: link != nil) }
     var assembled: String {
         var s = draft
         let decisions = questions.compactMap { q -> String? in
@@ -108,8 +108,8 @@ struct GlassSurface: ViewModifier {
                 service: override ?? ServiceList.load().current, mode: mode, target: target,
                 extra: library.details(library.book, mode),
                 terms: library.book?.terms.components(separatedBy: .newlines) ?? [], forced: override != nil,
-                projectPrivacy: library.book?.privacy)
-            if preview || h.count > 0 || UserDefaults.standard.bool(forKey: "v4.preview")
+                projectPrivacy: library.book?.privacy, onlyDraft: link != nil)
+            if preview || link != nil || h.count > 0 || UserDefaults.standard.bool(forKey: "v4.preview")
                 || delivery.needsReviewConfirm || policy.enhanced || override != nil
                 || !delivery.guide.supplement.isEmpty || !Disclosure.allowed(delivery)
             {
@@ -118,7 +118,7 @@ struct GlassSurface: ViewModifier {
             run(delivery, force: force)
         } catch { notice = error.localizedDescription }
     }
-    func run(_ packet: Delivery, force: Bool = true) {
+    func run(_ packet: Delivery, force: Bool = true, completion: ((EditOutcome) -> Void)? = nil) {
         viewPreview = false; pending = nil; previewText = ""
         let raw = assembled
         guard !working else { return }
@@ -126,7 +126,7 @@ struct GlassSurface: ViewModifier {
             guard packet.mode == policy.level, packet.privacy.isolated == policy.isolated,
                 packet.privacy.enhanced == policy.enhanced
             else { throw Problem("隐私选项已变化，请重新预览") }
-            guard try packet.envelope.restore(packet.envelope.body) == TextPolicy.plain(raw) else {
+            guard try packet.envelope.restore(packet.envelope.body).utf16.elementsEqual(TextPolicy.plain(raw).utf16) else {
                 throw Problem("草稿已变化，请重新检查")
             }
             let key = try LocalCache.digest(packet, scope: scope.uuidString + "|" + raw)
@@ -141,7 +141,13 @@ struct GlassSurface: ViewModifier {
             let wantStream = UserDefaults.standard.bool(forKey: "v4.stream")
             let update: PartialText = { [weak self] part in if self?.scope == token { self?.partial = part } }
             job = Task {
-                defer { if scope == token { working = false; partial = ""; job = nil } }
+                var finished: EditOutcome?
+                defer {
+                    if scope == token {
+                        working = false; partial = ""; job = nil
+                        if let finished, !Task.isCancelled { completion?(finished) }
+                    }
+                }
                 do {
                     let edit = try await Engine.edit(
                         raw, style: packet.style, history: packet.history, speed: packet.speed, record: true,
@@ -152,10 +158,11 @@ struct GlassSurface: ViewModifier {
                     notice = ([edit.decision] + edit.warnings).joined(separator: " · ")
                     cache.item = LocalCache.Item(key: key, edit: edit, date: Date())
                     let days = UserDefaults.standard.integer(forKey: "v4.days")
-                    if days > 0 && packet.mode == .standard {
+                    if days > 0 && packet.mode == .standard && !packet.privacy.isolated {
                         library.save(raw, text, kind: "优化", days: days)
                     }
-                    if packet.mode == .standard && library.selected == nil { library.note(raw) }
+                    if packet.mode == .standard && !packet.privacy.isolated && library.selected == nil { library.note(raw) }
+                    finished = edit
                 } catch {
                     if scope == token { notice = Task.isCancelled ? "已取消，草稿保留" : error.localizedDescription }
                 }
@@ -177,17 +184,26 @@ enum Disclosure {
 struct PayloadSheet: View {
     let text: String
     let dismiss: () -> Void, accept: () -> Void
+    var returnAction: (() -> Void)? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("核对发送内容").font(.title2.bold())
             Text("下方是第一次请求的内容，不含认证信息。复核时会附加本次初稿。").foregroundStyle(.secondary)
+            if returnAction != nil {
+                Text("选「优化并返回」后，无风险提示的改写会临时复制 60 秒并切回聊天。核对选区后按 ⌘V。").font(.callout)
+            }
             ScrollView {
                 Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(
                     maxWidth: .infinity, alignment: .leading)
             }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
             HStack {
                 Button("返回", action: dismiss).keyboardShortcut(.cancelAction); Spacer();
-                Button("确认并优化", action: accept).buttonStyle(.borderedProminent)
+                if let returnAction {
+                    Button("仅优化", action: accept)
+                    Button("优化并返回", action: returnAction).buttonStyle(.borderedProminent)
+                } else {
+                    Button("确认并优化", action: accept).buttonStyle(.borderedProminent)
+                }
             }
         }.padding(22).frame(width: 610, height: 480)
     }
@@ -348,7 +364,8 @@ struct StudioView: View {
                 text: m.previewText,
                 dismiss: {
                     m.viewPreview = false; m.pending = nil; m.previewText = ""
-                }, accept: { if let p = m.pending { m.run(p) } })
+                }, accept: { if let p = m.pending { m.run(p) } },
+                returnAction: owner.canOfferReturn ? { if let p = m.pending { owner.optimizeAndReturn(p) } } : nil)
         }
         .onChange(of: m.viewPreview) { _, open in if !open { m.pending = nil; m.previewText = "" } }
         .onChange(of: library.selected, initial: true) { _, _ in loadProject() }
@@ -365,7 +382,7 @@ struct StudioView: View {
             HStack {
                 Text("你的想法").font(.headline); Spacer(); Text("\(m.draft.count) 字").foregroundStyle(.secondary)
             }
-            TextEditor(text: $m.draft).font(.system(size: 14)).scrollContentBackground(.hidden)
+            TextEditor(text: $m.draft).disabled(m.working).font(.system(size: 14)).scrollContentBackground(.hidden)
                 .overlay(alignment: .topLeading) {
                     if m.draft.isEmpty {
                         Text("写下一个问题，或粘贴需要改进的草稿…").foregroundStyle(.tertiary).padding(.leading, 6)
@@ -388,7 +405,7 @@ struct StudioView: View {
                 Picker("隐私", selection: $m.mode) {
                     ForEach(PrivacyLevel.allCases, id: \.rawValue) { Text($0.name).tag($0) }
                 }.labelsHidden()
-            }
+            }.disabled(m.working)
             HStack {
                 Picker("项目", selection: Binding<UUID?>(get: { library.selected }, set: { switchTo($0) })) {
                     Text("无项目").tag(UUID?.none)
@@ -396,6 +413,7 @@ struct StudioView: View {
                 }.frame(maxWidth: 225)
                 Spacer(); Toggle("流式预览", isOn: $streaming).toggleStyle(.switch).controlSize(.small)
             }
+            if m.link != nil { Text("选区优化 · 不带聊天上文、偏好或项目资料").font(.caption).foregroundStyle(.secondary) }
             if m.policy.level != m.mode { Text("本次遵循更严格的设置 · " + m.policy.level.name).font(.caption) }
             if m.policy.isolated && m.references.count > 0 {
                 Text("完全隔离 · 不发送已筛选的上文").font(.caption)

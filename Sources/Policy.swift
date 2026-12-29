@@ -223,6 +223,11 @@ struct Plan: Sendable {
     let profile: String, intent: Intent, depth: Depth, repeated: Bool
     let length: LengthGuide
     var limit: Int { speed == .quick ? 1900 : (complex ? 12000 : 5000) }
+    var compactComparison: Bool {
+        speed == .smart && !repeated && !length.follow && !intent.detailed && !intent.biased
+            && style == .compare && intent.size <= 40 && intent.tasks.contains(.compare)
+            && intent.tasks.allSatisfy { [.compare, .organize, .ask].contains($0) }
+    }
     var title: String { speed.title + " · " + (style == .smart ? "通用" : style.name) }
     static func build(
         _ draft: String, style requested: Style, speed: Speed, history: History = .empty(""),
@@ -270,12 +275,14 @@ struct Plan: Sendable {
     }
     var instructions: String { guidance(useProfile: true) }
     func guidance(useProfile: Bool) -> String {
-        var p = [style.instruction, depth.guide, length.prompt]
+        var p = compactComparison
+            ? ["这是简短比较请求。原文若有待验证的假设，保留其不确定性。保留对象、格式、原条件和语气。用一两句话，只补最相关的少数比较维度。不加决策要求、额外禁令或追问清单。无需列出全部可能因素。"]
+            : [style.instruction, depth.guide, length.prompt]
         if !intent.excluded.isEmpty { p.append("排除项优先，绝不能把禁止、暂缓的事改成任务。") }
         if intent.tasks.count > 1 { p.append("保留实际交付物和先后关系。区分背景、做法、风格与独立任务。") }
         if intent.brief { p.append("保留简短要求，去掉铺垫。") }
         if intent.tasks.contains(.debug) { p.append("区分找原因和实际修复。") }
-        if analysis { p.append("未经证实的预设是待验证的问题。优先直接问判断的依据。可补充有区分度的比较维度和验证途径，尊重已有优先级，不代用户决定权重或选择。") }
+        if analysis && !compactComparison { p.append("未经证实的预设是待验证的问题。优先直接问判断的依据。可补充有区分度的比较维度和验证途径，尊重已有优先级，不代用户决定权重或选择。") }
         if analysis && intent.biased {
             p.append("若用户正在检验一个绝对结论，保留待检验的主张，要求说明成立条件、支持证据和反例，不暗示已证实。")
         }

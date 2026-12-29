@@ -337,7 +337,7 @@ enum Engine {
             notes += Fit.check(before: old, after: new, plan: plan, history: history)
             if n * 2 < size && size > 60 && plan.style != .concise { notes.append("内容明显缩短，请确认没有遗漏") }
             if has(source.masked, question) && !has(body, request) { notes.append("提问方式可能改变") }
-            let long = plan.length.excess(n)
+            let long = plan.length.excess(n) || (plan.compactComparison && n > max(80, size * 3))
             let filler = Fit.boilerplate(old, new)
             let copy = size > 0 && new.hasPrefix(old) && !plan.length.follow && n > size + max(10, size / 2)
             // Prioritize preservation over length. A shorter text cannot win by

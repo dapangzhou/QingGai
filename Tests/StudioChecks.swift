@@ -47,6 +47,14 @@ import CryptoKit
             window.contentView = nil
         }
         m.reset(sample)
+        m.link = SelectionLink(pid: 5, bundle: "com.openai.codex", source: sample)
+        m.references = History(turns: [.init(user: "隐藏问题", assistant: "隐藏回答")], label: "测试")
+        m.prepare(preview: true, override: .legacy)
+        precondition(m.policy.isolated && m.pending?.history.count == 0 && m.pending?.guide.preferences == false)
+        precondition(m.viewPreview && !m.previewText.contains("隐藏问题") && !m.previewText.contains("隐藏回答"))
+        m.reset(sample)
+        precondition(m.pending == nil && m.link == nil && !m.viewPreview)
+        print("PASS 选区强制隔离及重置")
         m.answers["目标"] = "手动录入"
         m.changeProject(nil)
         precondition(

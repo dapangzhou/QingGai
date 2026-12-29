@@ -195,17 +195,17 @@ struct Composer {
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 25_000_000)
             guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
-            if let s = selection, !TextPolicy.plain(s).isEmpty, s == raw {
+            if let s = selection, !TextPolicy.plain(s).isEmpty, s.utf16.elementsEqual(raw.utf16) {
                 selected = true; break
             }
         }
-        guard selected, let s = selection, s == raw, current(raw), validate() else {
+        guard selected, let s = selection, s.utf16.elementsEqual(raw.utf16), current(raw), validate() else {
             throw Problem("无法核对选区，请手动粘贴")
         }
         try Task.checkCancellation()
         try backup.place(text)
         defer { backup.restore() }
-        guard validate(), !embedded, current(raw), let s = selection, s == raw, backup.stillOurs else {
+        guard validate(), !embedded, current(raw), let s = selection, s.utf16.elementsEqual(raw.utf16), backup.stillOurs else {
             throw Problem("编辑状态已变，已停止回填")
         }
         try command(9)
@@ -213,7 +213,7 @@ struct Composer {
         for i in 0..<16 {
             try? await Task.sleep(nanoseconds: 55_000_000)
             guard let c = Composer.active(), identical(to: c) else { updated = nil; break }
-            if let now = c.value, TextPolicy.sameContent(now, text) {
+            if let now = c.value, now.utf16.elementsEqual(text.utf16) {
                 updated = now; if i >= 5 { break }
             } else {
                 updated = nil

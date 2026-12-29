@@ -28,7 +28,65 @@ struct SelectionLink {
     }
 }
 
+// User-selected return after preview. This can copy and switch apps, never paste.
+struct SelectionReturn {
+    let scope: UUID
+    let raw: String
+    let clipboard: Int
+
+    func allowed(
+        scope: UUID, draft: String, output: EditOutcome, clipboard: Int, focused: Bool,
+        review: Bool, writeMode: Int
+    ) -> Bool {
+        self.scope == scope && self.clipboard == clipboard && focused && !review
+            && (writeMode == 0 || writeMode == 1) && output.warnings.isEmpty
+            && raw.utf16.elementsEqual(draft.utf16) && !TextPolicy.sameContent(raw, output.text)
+    }
+}
+
 @MainActor extension QingGai {
+    var canOfferReturn: Bool {
+        let preferences = UserDefaults.standard
+        return studio.link != nil && !preferences.bool(forKey: "review")
+            && [0, 1].contains(preferences.integer(forKey: "v4.write"))
+    }
+
+    func optimizeAndReturn(_ packet: Delivery) {
+        guard canOfferReturn, packet.privacy.isolated, packet.history.count == 0 else {
+            studio.notice = "返回设置已变化，请重新预览"
+            studio.viewPreview = false; studio.pending = nil; studio.previewText = ""
+            return
+        }
+        guard let link = studio.link, let host = NSRunningApplication(processIdentifier: link.pid),
+            !host.isTerminated, host.bundleIdentifier == link.bundle,
+            (0..<600).contains(Date.timeIntervalSinceReferenceDate - link.created)
+        else {
+            studio.notice = "来源应用已变化或选区已过期，请重新打开选区"
+            studio.viewPreview = false; studio.pending = nil; studio.previewText = ""
+            return
+        }
+        let ticket = SelectionReturn(
+            scope: studio.scope, raw: studio.assembled,
+            clipboard: NSPasteboard.general.changeCount)
+        studio.run(packet) { [weak self] result in
+            guard let self else { return }
+            let preferences = UserDefaults.standard
+            guard
+                ticket.allowed(
+                    scope: self.studio.scope, draft: self.studio.assembled,
+                    output: result, clipboard: NSPasteboard.general.changeCount,
+                    focused: NSApp.isActive && self.studioWindow?.isKeyWindow == true
+                        && self.studio.page == 0,
+                    review: preferences.bool(forKey: "review"),
+                    writeMode: preferences.integer(forKey: "v4.write"))
+            else {
+                self.studio.notice += " · 未自动复制，请在工作台核对"
+                return
+            }
+            self.copyAndReturn(result.text)
+        }
+    }
+
     func serviceHost(_ context: String?) -> NSRunningApplication? {
         guard let context, Composer.hosts.contains(context) else { return nil }
         if let host = Composer.app { return host.bundleIdentifier == context ? host : nil }
@@ -60,7 +118,11 @@ struct SelectionLink {
             returnClipboard = snapshot
             returnExpiry = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                let restored = self?.returnClipboard?.stillOurs == true
                 self?.restoreReturnClipboard()
+                if self?.studio.notice.hasPrefix("已临时复制") == true {
+                    self?.studio.notice = restored ? "临时复制已到期，需粘贴请重新复制。" : "剪贴板已更新，已保留新内容。"
+                }
             }
             studio.notice = "已临时复制 60 秒。核对聊天和选区后按 ⌘V，撤销用 ⌘Z。"
             if !host.activate() { studio.notice = "已临时复制 60 秒，请手动切回原窗口并核对选区。" }

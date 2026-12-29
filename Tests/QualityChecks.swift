@@ -114,6 +114,14 @@ import Foundation
             }
             return (edit, n)
         }
+        let simple = "帮我比较跑步和游泳，整理成表格。"
+        check("简单比较控制篇幅", plan(simple).compactComparison && plan(simple).instructions.contains("少数比较维度"))
+        check("详细分析保留深度", !plan("详细比较跑步和游泳").compactComparison && !plan(simple, .deep).compactComparison)
+        check("不省略决策", !plan("比较两个方案并告诉我怎么选").compactComparison)
+        let oversized = try await Engine.pipeline(simple, style: .smart, history: .empty(""), speed: .smart) { _ in
+            "请用表格比较跑步和游泳。" + String(repeating: "比较身体负荷和场地需求。", count: 12)
+        }
+        check("长比较需核对", oversized.warnings.contains("改写扩展较多，请确认新增内容"))
         let d = "比较看书和听书", v = "请比较看书和听书。", z = "请比较看书和听书各自的优点。"
         for speed in [Speed.quick, .smart] {
             let (edit, n) = try await simulate(d, speed, [v])
