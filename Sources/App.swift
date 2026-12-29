@@ -8,6 +8,22 @@ import ServiceManagement
 @MainActor final class QingGai: NSObject, NSApplicationDelegate, NSMenuDelegate {
     static var candidate: Bool { Bundle.main.bundleIdentifier?.hasSuffix(".candidate") == true }
     static func main() {
+        // Explicit read-only troubleshooting. Never print a draft, URL, title or identifier.
+        if candidate && CommandLine.arguments.contains("--check-chat") {
+            guard let c = Composer.active() else {
+                print("未连接。请核对权限，并将光标放在前台聊天输入框。")
+                exit(2)
+            }
+            let stamp = ThreadStamp(c)
+            let watch = WriteGuard()
+            watch.watch(c.pid)
+            let focused = watch.observingFocus
+            let selection = c.selectedRange != nil
+            let direct = c.supportsValueWrite || (c.supportsSelectionWrite && c.writable("AXSelectedTextRange"))
+            print(stamp.target, stamp.status, "焦点监听", focused, "选区范围", selection, "支持直接写入", direct)
+            let stable = Composer.active().map { stamp.matches($0) } == true
+            exit(stable && stamp.canWrite && (stamp.identified || focused) && selection ? 0 : 3)
+        }
         if candidate && CommandLine.arguments.contains("--check-candidate") {
             NSApplication.shared.setActivationPolicy(.prohibited)
             let delegate = QingGai()
@@ -97,7 +113,10 @@ import ServiceManagement
     var retryPlan: RunOptions?
     var retryStamp: ThreadStamp?
     var ownerStamp: ThreadStamp?
+    var newDraftGuard: WriteGuard?
     var activeStamp: ThreadStamp?
+    var activeSelection: NSRange?
+    weak var activeWriteGuard: WriteGuard?
     var placements = 0
     var browsing = false
     lazy var studio = StudioModel()
@@ -145,7 +164,7 @@ import ServiceManagement
         return versions.items.first { $0.id == id }
     }
     func clearEdits() {
-        verifiedAt = 0; ownerStamp = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
+        verifiedAt = 0; ownerStamp = nil; newDraftGuard = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
         pending = nil; lastSession = nil; noteUntil = .distantPast
     }
     var note = "", noteUntil = Date.distantPast
@@ -344,7 +363,8 @@ import ServiceManagement
         versions.trim()
         stack.removeAll { id in !versions.items.contains { $0.id == id } }
         if let p = pending, Date().timeIntervalSince(p.revision.at) >= 600 { pending = nil }
-        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil }
+        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil; newDraftGuard = nil }
+        if !writing, newDraftGuard?.valid == false { clearEdits() }
         let front = Composer.app != nil && !paused && !serviceActive
         if !front && !ui.presented && !deck.open && running == nil && hot.registered == 0 && host.isEmpty {
             return
@@ -398,7 +418,9 @@ import ServiceManagement
         }
         passive.remember(c)
         if let o = origin,
-            !writing && (!c.identical(to: o.0) || c.value != o.1 || activeStamp?.matches(c) == false)
+            !writing && (!c.identical(to: o.0) || c.value?.utf16.elementsEqual(o.1.utf16) != true
+                || activeStamp?.matches(c) != true || activeWriteGuard?.valid == false
+                || (activeWriteGuard != nil && activeSelection != SelectionGuard(c, o.1)?.range))
         {
             if ["requesting", "reviewing"].contains(lastEvent) {
                 detached = true
@@ -537,6 +559,8 @@ import ServiceManagement
             chosenOptions = selected; chosenSpeed = speed; chosenStyle = style
             detached = false
             activeStamp = stamp
+            activeSelection = initialSelection?.range
+            activeWriteGuard = nil
             noteUntil = .distantPast
             let id = UUID()
             let sid: UUID
@@ -670,6 +694,11 @@ import ServiceManagement
                     guard self.ticket == id, c.current(raw), stamp.matches(c), !c.embedded,
                         initialSelection == SelectionGuard(c, raw), HistoryOptions.current == global
                     else { throw Problem("输入框或上下文已变化") }
+                    let fence = WriteGuard()
+                    fence.watch(c.pid)
+                    self.activeWriteGuard = fence
+                    guard c.current(raw), stamp.matches(c), initialSelection == SelectionGuard(c, raw)
+                    else { throw Problem("输入框或选区已变化") }
                     let cacheKey = try LocalCache.digest(packet, scope: (stamp.document ?? "") + "|" + draft)
                     let hit =
                         stamp.identified && !retry && !repeated && fragment == nil
@@ -684,14 +713,14 @@ import ServiceManagement
                             draft, style: style, id: sid, history: history, speed: speed, record: true,
                             repeated: repeated, service: service, delivery: packet,
                             onReview: { [weak self] in
-                                guard let self, self.ticket == id, !Task.isCancelled, !self.paused, !self.detached,
+                                guard let self, self.ticket == id, !Task.isCancelled, !self.paused, !self.detached, fence.valid,
                                     c.current(raw), stamp.matches(c), initialSelection == SelectionGuard(c, raw),
                                     HistoryOptions.current == global
                                 else { return false }
                                 self.stage = .review; self.lastEvent = "reviewing"; self.tick(); return true
                             })
                         guard self.ticket == id, !Task.isCancelled else { return }
-                        if stamp.identified && fragment == nil && !self.detached {
+                        if stamp.identified && fragment == nil && !self.detached && fence.valid {
                             self.cached.item = .init(key: cacheKey, edit: edit, date: Date())
                         }
                     }
@@ -700,7 +729,7 @@ import ServiceManagement
                         guard let r = Range(fragment.range, in: raw) else { throw Problem("选区丢失") }
                         result = raw.replacingCharacters(in: r, with: result)
                     }
-                    if self.detached || !c.current(raw) || !stamp.matches(c)
+                    if self.detached || !fence.valid || !c.current(raw) || !stamp.matches(c)
                         || initialSelection != SelectionGuard(c, raw)
                         || c.embedded
                     {
@@ -723,7 +752,10 @@ import ServiceManagement
                         return
                     }
                     var reasons = edit.warnings
-                    if !stamp.identified { reasons.append(stamp.status) }
+                    if !stamp.canWrite { reasons.append(stamp.status) }
+                    if !stamp.identified && stamp.canWrite && !fence.observingFocus {
+                        reasons.append("无法持续核对新聊天焦点，只可复制")
+                    }
                     if initialSelection == nil { reasons.append("无法核对光标或选区，只可手动复制") }
                     if UserDefaults.standard.integer(forKey: "v4.write") == 3 { reasons.append("已选择仅预览") }
                     if fragment != nil { reasons.append("请核对选区前后的完整草稿") }
@@ -733,6 +765,7 @@ import ServiceManagement
                     else { self.cancel("draft-changed"); return }
                     self.ticket = nil; self.origin = nil; self.running = nil
                     if !reasons.isEmpty || selected.review {
+                        self.newDraftGuard = nil
                         self.owner = c; self.ownerStamp = stamp; self.lastValue = raw
                         self.pending = (
                             initialSelection,
@@ -746,7 +779,8 @@ import ServiceManagement
                         self.tick()
                         return
                     }
-                    self.startWrite(c, raw: raw, result: result, selection: initialSelection, undo: false)
+                    self.startWrite(
+                        c, raw: raw, result: result, selection: initialSelection, undo: false, watch: fence)
                 } catch {
                     guard self.ticket == id else { return }
                     self.ticket = nil; self.origin = nil; self.running = nil
@@ -770,17 +804,24 @@ import ServiceManagement
     }
     func startWrite(
         _ c: Composer, raw: String, result: String, selection: SelectionGuard?, undo: Bool,
-        fromHistory: Bool = false
+        fromHistory: Bool = false, watch: WriteGuard? = nil
     ) {
         guard !standalone && !writing && !paused && !serviceActive && running == nil && c.current(raw) else {
             message("输入已改变，未覆盖"); return
         }
         guard let destination = undo || fromHistory ? ownerStamp : activeStamp,
-            destination.identified, destination.matches(c), !c.embedded,
+            destination.canWrite, destination.matches(c), !c.embedded,
+            destination.identified || !fromHistory,
             UserDefaults.standard.integer(forKey: "v4.write") != 3
         else { retain(raw, result, "目标会话未确认或仅预览，未写入"); return }
         guard let selection, selection.valid(c, raw) else {
             retain(raw, result, "选区已变化，未覆盖"); return
+        }
+        let fence = watch ?? WriteGuard()
+        if undo && !destination.identified && newDraftGuard?.valid != true { return }
+        if watch == nil { fence.watch(c.pid) }
+        guard fence.valid, destination.identified || fence.observingFocus else {
+            retain(raw, result, "聊天焦点无法持续确认，未写入"); return
         }
         if undo || fromHistory { started = Timing.now; finished = 0 }
         stage = undo ? .restoring : .write
@@ -789,13 +830,15 @@ import ServiceManagement
             guard let self = self else { return }
             defer { self.writing = false; self.running = nil; self.tick() }
             do {
-                guard destination.matches(c) else { throw Problem("会话已变化，未覆盖") }
+                guard fence.check(destination.matches(c)) else { throw Problem("会话已变化，未覆盖") }
                 let now = try await c.replace(
                     raw: raw, with: result, validate: {
-                        !self.paused && !self.standalone && !(Self.candidate && self.dailyRunning)
-                            && destination.matches(c)
+                        fence.check(!self.paused && !self.standalone && !(Self.candidate && self.dailyRunning)
+                            && UserDefaults.standard.integer(forKey: "v4.write") != 3
+                            && destination.matches(c))
                     },
                     selectionUnchanged: { selection.valid(c, raw) })
+                self.newDraftGuard = destination.identified ? nil : fence
                 self.owner = c; self.ownerStamp = destination; self.lastValue = now
                 if !undo {
                     let revision = Revision(
@@ -815,7 +858,7 @@ import ServiceManagement
                 self.message(undo ? "已还原原稿" : done + " · \(raw.count) → \(now.count) 字 · ⌃⌥D 对比", 4)
             } catch {
                 self.lastEvent = "insert-unverified"
-                if c.current(raw), destination.matches(c) {
+                if fence.valid, destination.identified, c.current(raw), destination.matches(c) {
                     self.owner = c; self.ownerStamp = destination; self.lastValue = raw
                     self.pending = (
                         selection,

@@ -167,6 +167,26 @@ struct Composer {
         down.flags = [.maskCommand]; up.flags = [.maskCommand]
         down.postToPid(pid); up.postToPid(pid)
     }
+    func writable(_ name: String) -> Bool {
+        var flag = DarwinBoolean(false)
+        return AXUIElementIsAttributeSettable(field, name as CFString, &flag) == .success && flag.boolValue
+    }
+    var supportsSelectionWrite: Bool {
+        AX.attr(field, "AXRole") as? String == "AXTextArea" && writable("AXSelectedText")
+    }
+    var supportsValueWrite: Bool {
+        AX.attr(field, "AXRole") as? String == "AXTextArea" && AX.classes(field).isEmpty
+            && AX.attr(field, "AXDOMIdentifier") as? String != "prompt-textarea" && writable("AXValue")
+    }
+    func selectForWrite(_ length: Int) -> AXError {
+        var span = CFRange(location: 0, length: length)
+        guard writable("AXSelectedTextRange"), let value = AXValueCreate(.cfRange, &span)
+        else { return .attributeUnsupported }
+        return AXUIElementSetAttributeValue(field, "AXSelectedTextRange" as CFString, value)
+    }
+    func setText(_ value: String, selected: Bool) -> AXError {
+        AXUIElementSetAttributeValue(field, (selected ? "AXSelectedText" : "AXValue") as CFString, value as CFString)
+    }
     @MainActor func replace(
         raw: String, with text: String, validate: () -> Bool, selectionUnchanged: () -> Bool
     ) async throws -> String {
@@ -174,57 +194,35 @@ struct Composer {
         guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
         let mode = UserDefaults.standard.integer(forKey: "v4.write")
         guard mode != 3, validate() else { throw Problem("仅预览或目标未经验证") }
-        // Replacing the selected text on a web editor preserves its native edit path.
-        // Never set AXValue on a rich editor or change a partial selection to try it.
-        func fullySelected() -> Bool {
-            guard let range = selectedRange, range.location == 0, range.length == raw.utf16.count,
-                let value = selection else { return false }
-            return value.utf16.elementsEqual(raw.utf16)
-        }
-        if mode != 1, AX.attr(field, "AXRole") as? String == "AXTextArea" {
-            let attr = fullySelected() ? "AXSelectedText" : (AX.classes(field).isEmpty ? "AXValue" : nil)
-            var direct = DarwinBoolean(false)
-            if let attr, AXUIElementIsAttributeSettable(field, attr as CFString, &direct) == .success,
-                direct.boolValue {
-                guard current(raw), validate(), selectionUnchanged(), attr != "AXSelectedText" || fullySelected()
-                else { throw Problem("目标已变化") }
-                let rc = AXUIElementSetAttributeValue(field, attr as CFString, text as CFString)
-                if rc == .success {
-                    try await Task.sleep(nanoseconds: 320_000_000)
-                    guard current(text), validate() else { throw Problem("无法核对直接写入，请检查输入框") }
-                    return text
-                }
-                guard rc == .attributeUnsupported || rc == .notImplemented else {
-                    throw Problem("未确认直接写入，已停止，请检查输入框")
-                }
-            }
-        }
+        if mode != 1, try await replaceDirect(
+            raw: raw, with: text, validate: validate, selectionUnchanged: selectionUnchanged)
+        { return text }
         guard mode != 2 else { throw Problem("隐私优先，未借用剪贴板，请手动复制") }
         let backup = try ClipboardSnapshot()
         guard validate(), current(raw), selectionUnchanged() else { throw Problem("回填目标已改变") }
-        if !fullySelected() { try command(0) }
+        if !fullySelected(raw) { try command(0) }
         var selected = false
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 25_000_000)
             guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
-            if fullySelected() {
+            if fullySelected(raw) {
                 selected = true; break
             }
         }
-        guard selected, current(raw), validate(), fullySelected() else {
+        guard selected, current(raw), validate(), fullySelected(raw) else {
             throw Problem("无法核对选区，请手动粘贴")
         }
         try Task.checkCancellation()
         try backup.place(text)
         defer { backup.restore() }
-        guard validate(), !embedded, current(raw), fullySelected(), backup.stillOurs else {
+        guard validate(), !embedded, current(raw), fullySelected(raw), backup.stillOurs else {
             throw Problem("编辑状态已变，已停止回填")
         }
         try command(9)
         var updated: String?
         for i in 0..<16 {
             try? await Task.sleep(nanoseconds: 55_000_000)
-            guard let c = Composer.active(), identical(to: c) else { updated = nil; break }
+            guard validate(), let c = Composer.active(), identical(to: c) else { updated = nil; break }
             if let now = c.value, now.utf16.elementsEqual(text.utf16) {
                 updated = now; if i >= 5 { break }
             } else {
@@ -233,6 +231,67 @@ struct Composer {
         }
         guard let result = updated, validate() else { throw Problem("未确认回填，请检查输入框") }
         return result
+    }
+}
+
+// The native implementation and in-process AppKit tests share every decision
+// between the original selection check and the final readback.
+@MainActor protocol DirectEditor {
+    var supportsSelectionWrite: Bool { get }
+    var supportsValueWrite: Bool { get }
+    var selectedRange: NSRange? { get }
+    var selection: String? { get }
+    var embedded: Bool { get }
+    func current(_ raw: String) -> Bool
+    func selectForWrite(_ length: Int) -> AXError
+    func setText(_ value: String, selected: Bool) -> AXError
+}
+
+extension Composer: DirectEditor {}
+
+extension DirectEditor {
+    func fullySelected(_ raw: String) -> Bool {
+        selectedRange == NSRange(location: 0, length: raw.utf16.count)
+            && selection?.utf16.elementsEqual(raw.utf16) == true
+    }
+
+    // False permits the compatibility path only when nothing has been changed.
+    func replaceDirect(
+        raw: String, with text: String, validate: () -> Bool, selectionUnchanged: () -> Bool
+    ) async throws -> Bool {
+        try Task.checkCancellation()
+        guard validate(), current(raw), !embedded, selectionUnchanged() else { throw Problem("目标已变化") }
+        let canSelect = supportsSelectionWrite
+        var selected = canSelect && fullySelected(raw)
+        var moved = false
+        if !selected && !supportsValueWrite {
+            guard canSelect, selectedRange?.length == 0, !raw.isEmpty else { return false }
+            guard current(raw), selectionUnchanged(), validate() else { throw Problem("选区已变化") }
+            let rc = selectForWrite(raw.utf16.count)
+            if rc == .attributeUnsupported || rc == .notImplemented { return false }
+            guard rc == .success else { throw Problem("未能确认选区，已停止") }
+            moved = true
+            for _ in 0..<12 {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                guard validate(), current(raw), !embedded else { throw Problem("会话或草稿已变化") }
+                if fullySelected(raw) { selected = true; break }
+            }
+            guard selected else { throw Problem("未能核对全文选区") }
+        }
+        try Task.checkCancellation()
+        guard validate(), !embedded, current(raw), moved || selectionUnchanged(),
+            !selected || fullySelected(raw)
+        else { throw Problem("输入框或选区已变化，未回填") }
+        let rc = setText(text, selected: selected)
+        if !moved && (rc == .attributeUnsupported || rc == .notImplemented) { return false }
+        guard rc == .success else { throw Problem("未确认直接写入，已停止，请检查输入框") }
+        // A transient successful read must not hide a switch or renderer rollback.
+        for _ in 0..<4 {
+            try await Task.sleep(nanoseconds: 80_000_000)
+            guard validate() else { throw Problem("写入期间会话变化，请检查原输入框") }
+        }
+        guard current(text), validate() else { throw Problem("无法核对直接写入，请检查输入框") }
+        return true
     }
 }
 

@@ -36,5 +36,7 @@ jobs:
         run: codesign --verify --strict --verbose=2 "build/轻改.app"
       - name: Test rewrite logic and replay examples without credentials
         run: bash test.sh core
+      - name: Test editor writes, conversation changes and destination checks
+        run: bash test.sh deck
       - name: Build animation lab
         run: bash 动画实验室/build.sh

@@ -56,7 +56,7 @@ run_group() {
         mist) run_test MistChecks "${ui[@]}" ;;
         placement) run_test PlacementChecks "${ui[@]}" ;;
         interaction) run_test InteractionChecks "${ui[@]}" Sources/Playground.swift ;;
-        deck) run_test DestinationChecks Sources/*.swift; run_test DeckChecks Sources/*.swift ;;
+        deck) run_test WriteChecks Sources/*.swift; run_test DestinationChecks Sources/*.swift; run_test DeckChecks Sources/*.swift ;;
         views) run_test Views Sources/*.swift; run_test StudioChecks Sources/*.swift ;;
         lab)
             echo "==> MotionLab"

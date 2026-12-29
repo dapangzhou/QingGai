@@ -5,10 +5,25 @@ import AppKit
 struct ConversationRoute: Equatable {
     private let sources: [String?]
     let key: String?
+    static let desktopShell = "app://-/index.html"
+    private let shell: Bool
+
+    // A new, unsent chat has no server ID. Only the lifetime of the dedicated
+    // home composer can qualify, never a generic editor in an existing thread.
+    func allowsNewDraft(mode: ChatMode?, home: Bool, transcript: Bool, editor: Bool) -> Bool {
+        shell && mode != nil && home && !transcript && editor
+            && (sources[0] == nil || sources[0] == "") && sources[2] == nil
+    }
 
     init(host: String, window: String?, webURL: String?, webDocument: String?, mode: ChatMode? = nil) {
         sources = [window, webURL, webDocument]
-        let present = sources.compactMap { $0 }
+        shell = host == "com.openai.codex" && webURL == Self.desktopShell
+        // The desktop web view reports its shell, even when AXDocument
+        // independently identifies the conversation. Preserve raw sources for equality.
+        let present =
+            shell
+            ? [window == "" ? nil : window, webDocument].compactMap { $0 }
+            : sources.compactMap { $0 }
         // Accept a ChatGPT address in the unified host only with a positive mode match.
         // Keep distinct namespaces even for an identical UUID.
         let unifiedChat = host == "com.openai.codex" && mode == .chat
@@ -24,7 +39,10 @@ struct ConversationRoute: Equatable {
     // If transcript classes change, only an explicit composer inside an identified
     // web document can substitute. A window title or window document alone cannot.
     func confirmed(transcript: Bool, webComposer: Bool) -> String? {
-        guard transcript || (webComposer && sources.dropFirst().contains { $0 != nil }) else { return nil }
+        guard
+            transcript
+                || (webComposer && sources.dropFirst().contains { $0 != nil && $0 != Self.desktopShell })
+        else { return nil }
         return key
     }
 
@@ -65,19 +83,11 @@ enum ChatMode: String {
         return nil
     }
 
-    static func detect(_ c: Composer) -> ChatMode? {
+    static func detect(_ c: Composer, web: AXUIElement?) -> ChatMode? {
         guard let host = NSRunningApplication(processIdentifier: c.pid)?.bundleIdentifier else { return nil }
         if host == "com.openai.chat" { return .chat }
-        guard host == "com.openai.codex" else { return nil }
-        var node = AX.element(c.field, "AXParent")
-        for _ in 0..<20 {
-            guard let current = node, !CFEqual(current, c.window) else { break }
-            if AX.attr(current, "AXRole") as? String == "AXWebArea" {
-                return switchMode(in: current)
-            }
-            node = AX.element(current, "AXParent")
-        }
-        return nil
+        guard host == "com.openai.codex", let web else { return nil }
+        return switchMode(in: web)
     }
 
     private static func switchMode(in web: AXUIElement) -> ChatMode? {
@@ -108,22 +118,52 @@ struct ThreadStamp {
     private let container: AXUIElement?
     private let route: ConversationRoute
     private let web: AXUIElement?
+    private let home: AXUIElement?
     let document: String?
+    var canWrite: Bool { identified || home != nil }
     var identified: Bool { document != nil }
     var status: String {
+        if home != nil { return "已锁定当前新聊天输入框" }
         if identified && container == nil { return "输入框与网页会话地址已匹配" }
         if container == nil { return "未找到可核实的会话容器，只可复制" }
         return identified ? "会话标识已匹配" : "无法确认会话，只可复制"
     }
     init(_ c: Composer) {
         composer = c
-        mode = ChatMode.detect(c)
-        container = Transcript.container(c.field)
         web = Self.webArea(c)
+        mode = ChatMode.detect(c, web: web)
+        container = Transcript.container(c.field)
         route = Self.route(c, web: web, mode: mode)
-        document = route.confirmed(
-            transcript: container != nil,
-            webComposer: web != nil && mode != nil && Self.isPrompt(c))
+        let layout = Self.homeLayout(c)
+        home =
+            route.allowsNewDraft(
+                mode: mode, home: layout != nil, transcript: container != nil, editor: Self.isEditor(c))
+            ? layout : nil
+        document =
+            layout == nil
+            ? route.confirmed(
+                transcript: container != nil,
+                webComposer: web != nil && mode != nil && Self.isPrompt(c)) : nil
+    }
+
+    private static func isEditor(_ c: Composer) -> Bool {
+        AX.attr(c.field, "AXRole") as? String == "AXTextArea"
+            && (isPrompt(c) || AX.classes(c.field).contains("ProseMirror"))
+    }
+
+    private static func homeLayout(_ c: Composer) -> AXUIElement? {
+        var cursor = c.field
+        for _ in 0..<36 {
+            guard let parent = AX.element(cursor, "AXParent"),
+                let role = AX.attr(parent, "AXRole") as? String,
+                !["AXWebArea", "AXWindow", "AXSheet", "AXDialog"].contains(role)
+            else { return nil }
+            let classes = AX.classes(parent)
+            if classes.contains("group/home-composer-layout") { return parent }
+            if classes.contains("sidebar-navigation") || classes.contains("group/sidebar") { return nil }
+            cursor = parent
+        }
+        return nil
     }
 
     private static func isPrompt(_ c: Composer) -> Bool {
@@ -133,7 +173,7 @@ struct ThreadStamp {
 
     private static func webArea(_ c: Composer) -> AXUIElement? {
         var node = AX.element(c.field, "AXParent")
-        for _ in 0..<20 {
+        for _ in 0..<36 {
             guard let current = node, !CFEqual(current, c.window),
                 let role = AX.attr(current, "AXRole") as? String,
                 !["AXWindow", "AXSheet", "AXDialog"].contains(role)
@@ -147,7 +187,7 @@ struct ThreadStamp {
     private static func route(_ c: Composer, web: AXUIElement?, mode: ChatMode?) -> ConversationRoute {
         func address(_ element: AXUIElement, _ name: String) -> String? {
             guard let value = AX.attr(element, name) else { return nil }
-            return (value as? URL)?.absoluteString ?? (value as? String) ?? ""
+            return (value as? URL)?.absoluteString ?? (value as? String) ?? "unknown"
         }
         let webURL = web.flatMap { address($0, "AXURL") }
         let webDocument = web.flatMap { address($0, "AXDocument") }
@@ -170,7 +210,12 @@ struct ThreadStamp {
         case let (before?, after?) where CFEqual(before, after): break
         default: return false
         }
+        if let home {
+            guard let fresh = Self.homeLayout(c), CFEqual(home, fresh), Self.isEditor(c) else { return false }
+        }
+        if identified && Self.homeLayout(c) != nil { return false }
         if container == nil && identified && !Self.isPrompt(c) { return false }
-        return route == Self.route(c, web: currentWeb, mode: mode) && mode == ChatMode.detect(c)
+        return route == Self.route(c, web: currentWeb, mode: mode)
+            && mode == ChatMode.detect(c, web: currentWeb)
     }
 }
