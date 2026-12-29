@@ -102,7 +102,7 @@ import Foundation
         {
             var n = 0
             let edit = try await Engine.pipeline(
-                s, style: .smart, history: empty, speed: speed, repeated: repeated
+                s, style: .smart, history: empty, speed: speed, repeated: repeated, maxCalls: replies.count
             ) { prev in
                 precondition(n < replies.count && (n == 0 ? prev == nil : prev == replies[0]))
                 defer { n += 1 }

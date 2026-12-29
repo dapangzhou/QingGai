@@ -6,7 +6,7 @@ enum Phase: Int {
         restored, info
     var name: String {
         [
-            "优化提示词", "正在读取上文", "正在优化", "正在复核", "核对内容", "正在回填", "已优化", "点击还原", "请核对改动", "优化失败", "已取消", "正在还原",
+            "优化提示词", "正在读取上文", "正在优化", "正在复核", "核对内容", "正在回填", "已优化", "再次优化", "请核对改动", "优化失败", "已取消", "正在还原",
             "已还原", "保留原稿",
         ][rawValue]
     }
@@ -41,7 +41,8 @@ struct MistOptions: Equatable {
             seconds: !d.bool(forKey: "mist.noSeconds"), celebrate: !d.bool(forKey: "mist.noSuccess"),
             reduced: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
             opaque: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency,
-            smart: !d.bool(forKey: "mist.noSmart"), tools: !d.bool(forKey: "mist.noTools"),
+            smart: !d.bool(forKey: "mist.noSmart"),
+            tools: !d.bool(forKey: "mist.noTools") && d.integer(forKey: "v4.placement") != 1,
             feedback: !d.bool(forKey: "mist.noFeedback"))
     }
 }

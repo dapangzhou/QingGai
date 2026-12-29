@@ -62,6 +62,7 @@ private struct DeckButton: ButtonStyle {
                     .padding(.horizontal, 7).padding(.vertical, 3).background(
                         accent.opacity(0.09), in: Capsule())
                 Spacer()
+                icon("macwindow", "带入工作台", model.studio)
                 icon("gearshape", "轻改设置", model.settings)
             } else {
                 icon("chevron.left", "返回", model.escape)

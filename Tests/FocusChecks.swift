@@ -13,7 +13,7 @@ import Foundation
             var calls = 0
             let output = try await Engine.pipeline(
                 s, style: .smart, history: history, speed: verdict == nil ? .smart : .deep,
-                repeated: repeatEdit
+                repeated: repeatEdit, maxCalls: verdict == nil ? 1 : 2
             ) { prev in
                 calls += 1
                 if prev != nil { precondition(prev == r && calls == 2); return verdict! }

@@ -77,18 +77,23 @@ final class Overlay: NSView {
     let group = CALayer(), disk = CAGradientLayer(), arc = CAGradientLayer(), track = CAShapeLayer(),
         segment = CAShapeLayer()
     let rim = CAGradientLayer(), glint = CAShapeLayer(), light = CAGradientLayer(), spark = CAShapeLayer()
+    let spectrum = CAGradientLayer()
     let center = CAShapeLayer(), twinkle = CAShapeLayer(), check = CAShapeLayer(), halo = CAShapeLayer()
     let lockImage = CALayer()
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true
         layer!.addSublayer(group)
-        for x in [halo, track, disk, rim, light, glint, arc, twinkle, center, check, lockImage] as [CALayer] {
+        for x in [halo, track, disk, rim, light, glint, arc, spectrum, center, check, lockImage] as [CALayer]
+        {
             group.addSublayer(x)
         }
         for x in [glint, track, segment, center, check, halo] {
             x.lineCap = .round; x.lineJoin = .round; x.fillColor = nil
         }
+        spectrum.frame = CGRect(x: -10, y: -10, width: 20, height: 20); spectrum.mask = twinkle;
+        twinkle.position = CGPoint(x: 10, y: 10)
+        spectrum.startPoint = CGPoint(x: 0.2, y: 0.12); spectrum.endPoint = CGPoint(x: 0.9, y: 0.88)
         disk.startPoint = CGPoint(x: 0.15, y: 0); disk.endPoint = CGPoint(x: 0.8, y: 1)
         disk.locations = [0, 0.49, 1]
         rim.startPoint = CGPoint(x: 0.2, y: 0); rim.endPoint = CGPoint(x: 0.85, y: 1)
@@ -135,7 +140,7 @@ final class Overlay: NSView {
     func primary(_ phase: Phase) -> QuickAction? {
         switch phase {
         case .idle: return timeline.state.useFocus ? .focus : .optimize
-        case .undoable: return .undo
+        case .undoable: return .optimize
         case .manual: return .verify
         default: return nil
         }
@@ -149,7 +154,7 @@ final class Overlay: NSView {
         if near {
             if !blocked && press == nil && !toolsOpen && !details {
                 let task = DispatchWorkItem { [weak self] in self?.reveal() }
-                hoverWork = task; DispatchQueue.main.asyncAfter(deadline: .now() + 0.60, execute: task)
+                hoverWork = task; DispatchQueue.main.asyncAfter(deadline: .now() + 0.40, execute: task)
             }
         } else {
             blocked = false
@@ -307,7 +312,8 @@ final class Overlay: NSView {
         if color { ribbon.appearance = NSAppearance(named: d ? .darkAqua : .aqua) }
         let newSession =
             state.started != prior.started || state.phaseAt(now) != prior.phaseAt(now)
-            || state.waiting != prior.waiting || state.useFocus != prior.useFocus || state.verified != prior.verified || suspended
+            || state.waiting != prior.waiting || state.useFocus != prior.useFocus
+            || state.verified != prior.verified || suspended
         dark = d; prefs = settings; suspended = false
         timeline.enter(state, at: now)
         if state.waiting != prior.waiting { toolTip = state.waiting ? "正在连接 Codex 输入框，点按重试" : nil }
@@ -349,11 +355,13 @@ final class Overlay: NSView {
     @objc func frameTick(_ l: CADisplayLink) { drawAt(Timing.now) }
     func palette(_ b: Beat, _ full: Bool) {
         let p = b.phase
-        let id = "\(dark)-\(p.rawValue)-\(prefs.transparent)-\(full)"
+        let theme = UserDefaults.standard.integer(forKey: "v4.accent")
+        let custom = UserDefaults.standard.integer(forKey: "v4.starColor")
+        let id = "\(custom)-\(theme)-\(dark)-\(p.rawValue)-\(prefs.transparent)-\(full)"
         if previousTone == id { return }
         previousTone = id
         let c: (Int, Int, Int)
-        if p == .idle {
+        if p == .idle || p == .undoable {
             c = (0x8b5cf6, 0x5145d9, 0x67e8f9)
         } else if p.success {
             c = (0x34d399, 0x059669, 0x6ee7b7)
@@ -371,6 +379,24 @@ final class Overlay: NSView {
             c = (0x999efe, 0x6061be, 0xa2c8ff)
         }
         disk.colors = [ink(c.0), ink(c.1), ink(p == .idle ? 0x5686ee : c.0)]
+        if p == .idle || p == .undoable || p.processing {
+            let alpha: CGFloat = prefs.transparent ? 0.83 : 1
+            disk.colors =
+                dark
+                ? [ink(0x585978, alpha), ink(0x242745, alpha), ink(0x424263, alpha)]
+                : [ink(0xffffff, alpha), ink(0xf1f6ff, alpha), ink(0xceccfe, alpha)]
+        }
+        switch theme {
+        case 1: spectrum.colors = [ink(0x5ae6ff), ink(0x245bff), ink(0x10b6eb)]
+        case 2: spectrum.colors = dark ? [ink(0xffffff), ink(0x999bbe)] : [ink(0x48486a), ink(0x8995ba)]
+        case 3: spectrum.colors = [NSColor.controlAccentColor.cgColor, NSColor.systemTeal.cgColor]
+        case 4: spectrum.colors = [ink(custom), ink(custom, 0.85), ink(dark ? 0xcbf6ff : 0x5686ee)]
+        default:
+            spectrum.colors =
+                dark
+                ? [ink(0xdcbbff), ink(0x929aff), ink(0x63edff)]
+                : [ink(0x913bff), ink(0x5059fa), ink(0x17c5ee)]
+        }
         track.strokeColor = ink(c.0, 0.25); track.lineWidth = 1.6
         segment.strokeColor = ink(0xffffff); segment.lineWidth = 1.9
         arc.colors = [ink(c.1, 0), ink(c.0, 0.25), ink(c.0, 0.85), ink(0x38bdf8), ink(c.2), ink(c.2)]
@@ -379,7 +405,7 @@ final class Overlay: NSView {
         twinkle.path = f; twinkle.fillColor = ink(0xffffff)
         center.path = nil; center.fillColor = nil
         switch p {
-        case .undoable, .restoring:
+        case .restoring:
             let a = CGMutablePath(); a.move(to: .init(x: -6, y: -2)); a.addLine(to: .init(x: 1, y: -2))
             a.addCurve(to: .init(x: 2, y: 5), control1: .init(x: 7, y: -2), control2: .init(x: 8, y: 5))
             a.addPath(line([(-2, -6), (-6, -2), (-2, 2)])); center.path = a
@@ -404,9 +430,12 @@ final class Overlay: NSView {
         var opacity = b.expanded
         let bar: Strip
         var animating = false
-        if (toolsOpen || closingAt != nil) && (p == .idle || p == .undoable) {
+        let fixed = UserDefaults.standard.integer(forKey: "v4.placement") == 2 && !s.waiting && !s.browsing
+        if (fixed || toolsOpen || closingAt != nil) && (p == .idle || p == .undoable) {
             bar = Strip.menu(s, p)
-            if let t = closingAt {
+            if fixed {
+                opacity = 1
+            } else if let t = closingAt {
                 opacity = 1 - ease((now - t) / 0.15)
                 if opacity <= 0 { closingAt = nil }
             } else {
@@ -420,8 +449,9 @@ final class Overlay: NSView {
             // Preserve the source window until AppKit delivers mouseUp, even when the request finishes.
             if let dock = ribbon.dock,
                 let held = Dock.plan(
-                    pin, in: space, avoid: avoid, span: dock.frame.width, details: dock.frame.height > 40,
-                    space: k.diameter / 2 + 8), held.frame != dock.frame
+                    pin, in: space, avoid: avoid, span: dock.frame.width - dock.insetForStar,
+                    details: dock.frame.height > 40,
+                    space: k.diameter / 2 + 4), held.frame != dock.frame
             {
                 ribbon.dock = held; moveRibbon?(held.frame); ribbon.refresh()
             }
@@ -436,17 +466,27 @@ final class Overlay: NSView {
             item.actions = [.more]; item.width = 64
         }
         guard
-            let loc = Dock.plan(
+            let proposed = Dock.plan(
                 pin, in: space, avoid: avoid, span: item.width, details: !item.detail.isEmpty,
-                space: k.diameter / 2 + 8)
+                space: k.diameter / 2 + 4)
         else {
             hideStrip(); if toolsOpen { toolsOpen = false; toolsChanged?(false) }; return false
         }
+        let loc = item.tools ? proposed.joined(to: pin, in: space) : proposed
         let changed = ribbon.content != item || ribbon.dock != loc
         let wasTool = ribbon.content.tools && ribbon.dock != nil
         let move = loc.frame != ribbon.dock?.frame
         ribbon.content = item; ribbon.dock = loc
         ribbon.alphaValue = opacity
+        if item.tools {
+            let shift = loc.side == .left ? 1.0 : loc.side == .right ? -1.0 : 0.0
+            let w = loc.frame.width * 0.28 * (1 - opacity)
+            ribbon.layer?.setAffineTransform(
+                CGAffineTransform(translationX: shift * w / 2, y: 0).scaledBy(
+                    x: 1 - w / loc.frame.width, y: 1))
+        } else {
+            ribbon.layer?.setAffineTransform(.identity)
+        }
         ribbon.active = opacity >= 0.94 && closingAt == nil
         if move { moveRibbon?(loc.frame) }
         if item.tools && toolsOpen && !wasTool { toolsChanged?(true) }
@@ -467,7 +507,8 @@ final class Overlay: NSView {
         let hoverT = motion ? ease((now - hoverStart) / 0.12) : 1
         hover = hoverFrom + ((near ? 1 : 0) - hoverFrom) * hoverT
         let target: Double =
-            (k.smart && !k.opaque && p == .idle) ? (s.waiting ? 0.75 : s.browsing ? 0.55 : s.empty ? 0.7 : 0.9) : 1
+            (k.smart && !k.opaque && p == .idle)
+            ? (s.waiting ? 0.75 : s.browsing ? 0.55 : s.empty ? 0.7 : 0.9) : 1
         if baseTarget != target || now == birth {
             baseFrom = now - birth < 0.04 ? target : base; baseStart = now; baseTarget = target
         }
@@ -488,7 +529,10 @@ final class Overlay: NSView {
             }
             factor *= 0.90 + 0.1 * appear
         }
-        let label = s.waiting ? "正在连接 Codex 输入框，点按重试" : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? "，可按 Control Option P 取消" : "")
+        let label =
+            s.waiting
+            ? "正在连接 Codex 输入框，点按重试"
+            : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? "，可按 Control Option P 取消" : "")
         if lastAX != label { setAccessibilityLabel(label); lastAX = label }
         let r = k.diameter / 2
         hit = circ(bounds.midX, bounds.midY, r + 4)
@@ -526,8 +570,8 @@ final class Overlay: NSView {
             arc.transform = transform(2 * Double.pi * (motion ? t * k.rate : 0.6) / 1.85)
         }
         let sparkle = full ? sin(unit((now - birth) / 0.45) * Double.pi) * 0.12 : 0
-        twinkle.transform = transform(hover * 0.12, radius / 12.5 + sparkle)
-        twinkle.opacity = Float(p == .idle || p.processing ? 1 : 0)
+        spectrum.transform = transform(hover * 0.12, radius / 11 + sparkle)
+        spectrum.opacity = Float(p == .idle || p == .undoable || p.processing ? 1 : 0)
         center.isHidden = center.path == nil
         center.transform = transform(
             p == .restoring && motion ? Double.pi * ease(b.age / 0.38) : 0, radius / 14)

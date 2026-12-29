@@ -77,3 +77,5 @@ build/
 DerivedData/
 xcuserdata/
 !/docs/v4/
+!/Tests/V4Trial.json
+!/Tests/V4Trial.swift

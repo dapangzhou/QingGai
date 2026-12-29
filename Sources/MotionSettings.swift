@@ -66,7 +66,7 @@ struct MotionSettings: View {
                 Spacer()
                 Toggle("拖动反馈", isOn: inverse($noFeedback))
             }
-            Text("悬停 0.6 秒展开，按 Esc 收起。回填后 8 秒恢复星光，之后仍可按 ⌃⌥Z 还原。").font(.caption).foregroundStyle(.secondary)
+            Text("悬停 0.4 秒展开，按 Esc 收起。回填后可从悬停栏还原，单击星光继续优化。").font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         Section("悬浮位置") {

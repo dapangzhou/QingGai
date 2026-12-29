@@ -41,13 +41,17 @@ import AppKit
         demo.choose(0)
         try save("idle")
         star.setNear(true); wait(0.32); check(!star.toolsOpen, "no accidental hover")
-        wait(0.36); check(star.toolsOpen && bar.active, "hover 600ms")
-        check(bar.content.actions == [.optimize, .preview, .draft, .more], "draft actions")
+        wait(0.36); check(star.toolsOpen && bar.active, "hover after 400ms")
+        check(bar.content.actions == [.optimize, .interview, .preview, .more], "draft actions")
         check(bar.dock?.side == .left && star.frame.midX == origin.x, "right side fixed pin")
+        check(bar.dock!.insetForStar > 0 && bar.dock!.frame.contains(origin), "glass joins star")
+        check(
+            bar.content.targets(bar.dock!).allSatisfy { $0.1.maxX < bar.bounds.width - 26 },
+            "no star collision")
         try save("tools")
         star.setNear(false); wait(0.12); star.setNear(true, bar: true); wait(0.25)
         check(star.toolsOpen && bar.active, "cross gap")
-        let one = point(.preview), two = point(.draft)
+        let one = point(.preview), two = point(.interview)
         star.beginPress(screen: .zero, local: one, bar: true)
         star.movePress(to: .zero, release: true, local: two, bar: true)
         check(star.toolsOpen && demo.state.phase == .idle, "same control required")
@@ -108,7 +112,7 @@ import AppKit
             }
         }
         star.drawAt(t + 2.2)
-        check(star.primary(star.visiblePhase) == .undo, "undo at 2s")
+        check(star.primary(star.visiblePhase) == .optimize, "main remains optimize at 2s")
         var gesture = PointerPress(
             start: .zero, phase: .undoable, started: t, action: .undo, fromBar: false, locked: false)
         gesture.sample(.zero)
@@ -162,7 +166,7 @@ import AppKit
         demo.choose(2)
         check(star.visiblePhase == .done, "wall clock success")
         wait(2.12)
-        check(star.visiblePhase == .undoable && star.primary(star.visiblePhase) == .undo, "wall clock 2s")
+        check(star.visiblePhase == .undoable && star.primary(star.visiblePhase) == .optimize, "wall clock 2s")
         star.setNear(true); wait(0.69)
         check(star.toolsOpen && bar.active, "live hover")
         wait(1.30)

@@ -14,7 +14,9 @@ import SwiftUI
     func update(_ item: ModelService, replacement: String, activate: Bool) throws {
         var next = list
         try next.put(item, activate: activate)
-        if replacement.isEmpty {
+        if item.local {
+            guard replacement.isEmpty else { throw Problem("本机接口请留空密钥") }
+        } else if replacement.isEmpty {
             guard list.profiles.contains(where: { $0.id == item.id }) else { throw Problem("请填写 API Key") }
             _ = try Vault.read(item)
         } else {
@@ -26,7 +28,7 @@ import SwiftUI
     func remove(_ item: ModelService) throws {
         var next = list
         next.remove(item.id)
-        try Vault.remove(item)
+        if !item.local { try Vault.remove(item) }
         try next.save(); list = next
     }
 }
@@ -180,6 +182,7 @@ import SwiftUI
                 if item.provider.customURL {
                     Text("请核对可信域名。可填 Base URL 或完整地址。更换地址请另加服务。")
                 }
+                if item.provider.customURL { Text("本机兼容服务可填 http://127.0.0.1:端口/v1，密钥留空。") }
                 if item.provider == .bedrock { Text("请使用 Bedrock API Key，区域需与模型匹配。") }
                 if item.provider == .perplexity { Text("此服务可能将输入用于联网搜索。").foregroundStyle(.orange) }
                 Text("测试仅发送固定短句 Ping，可能计费。模型权限以服务商账号为准。")
@@ -241,8 +244,10 @@ import SwiftUI
             do {
                 let service = try prepared()
                 let token =
-                    try key.isEmpty && existing
-                    ? Vault.read(service) : Vault.validated(key, for: service.provider)
+                    try service.local
+                    ? ""
+                    : key.isEmpty && existing
+                        ? Vault.read(service) : Vault.validated(key, for: service.provider)
                 try Task.checkCancellation()
                 try await ModelAPI.probe(service, key: token)
                 try Task.checkCancellation()

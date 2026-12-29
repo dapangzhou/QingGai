@@ -70,8 +70,11 @@ import Foundation
             d, style: .smart, key: "test", id: UUID(), history: h, speed: .deep, review: "示例候选")
         test(String(decoding: r.httpBody!, as: UTF8.self).contains("candidate"), "深度复核传递候选")
         test(
-            (try? Engine.request(d, style: .smart, key: "test", id: UUID(), review: "示例候选")) == nil,
-            "智能模式不追加复核")
+            (try? Engine.request(d, style: .smart, key: "test", id: UUID(), review: "示例候选")) != nil,
+            "智能模式允许按风险复核")
+        test(
+            (try? Engine.request(d, style: .smart, key: "test", id: UUID(), speed: .quick, review: "示例候选"))
+                == nil, "极速禁止复核")
         var v = Versions(); let now = Date()
         for i in 0..<8 { v.add(Revision(before: "\(i)", after: "a", at: now, style: .smart, speed: .quick)) }
         test(v.items.count == 5 && v.items.first?.before == "7", "保存五个版本")

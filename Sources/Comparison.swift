@@ -48,7 +48,7 @@ enum Changes {
 }
 
 @MainActor final class Comparison: NSObject {
-    enum Decision { case keep, copy, paste, restore }
+    enum Decision { case keep, copy, paste, restore, studio }
     let items: [Revision], reasons: [String], review: Bool
     let popup = NSPopUpButton(), left = NSTextView(), right = NSTextView()
     let a = NSTextField(labelWithString: ""), b = NSTextField(labelWithString: "")
@@ -65,7 +65,7 @@ enum Changes {
         right.textStorage?.setAttributedString(Changes.render(r.after, gained, false))
         left.scrollToBeginningOfDocument(nil); right.scrollToBeginningOfDocument(nil)
     }
-    func run() -> Decision {
+    func run(writable: Bool = true) -> Decision {
         let alert = NSAlert()
         alert.messageText = review ? (reasons.isEmpty ? "确认改写结果" : "请先核对关键条件") : "对比与还原"
         alert.informativeText =
@@ -100,14 +100,16 @@ enum Changes {
         }
         render(); alert.accessoryView = base
         alert.addButton(withTitle: review ? "保留原稿" : "关闭")
-        alert.addButton(withTitle: review ? "确认回填" : "使用此改写")
-        if !review { alert.addButton(withTitle: "还原此原稿") }
+        alert.addButton(withTitle: review ? "确认回填" : "使用此改写").isEnabled = writable
+        if !review { alert.addButton(withTitle: "还原此原稿").isEnabled = writable }
         alert.addButton(withTitle: "复制改写")
+        alert.addButton(withTitle: "在工作台调整…")
         NSApp.activate(ignoringOtherApps: true)
         let button = alert.runModal().rawValue
         if button == 1001 { return .paste }
         if button == 1002 && !review { return .restore }
         if button == (review ? 1002 : 1003) { return .copy }
+        if button == (review ? 1003 : 1004) { return .studio }
         return .keep
     }
 }

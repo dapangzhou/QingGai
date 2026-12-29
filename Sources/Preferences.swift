@@ -41,12 +41,15 @@ private struct LocalEditor: View {
         services = owner.services
         _tab = State(initialValue: tab)
     }
-    static let tabs = ["常规设置", "模型服务", "上下文", "表达偏好", "隐私安全", "快捷键", "外观与动画", "使用统计", "关于轻改"]
+    static let tabs = [
+        "常规设置", "模型服务", "上下文", "表达偏好", "隐私安全", "快捷键", "外观与动画", "使用统计", "关于轻改", "优化与隐私", "调度与费用",
+    ]
     static let symbols = [
         "gearshape", "cpu", "bubble.left.and.bubble.right", "person.crop.circle", "lock.shield", "keyboard",
-        "circle.dotted", "chart.bar", "info.circle",
+        "circle.dotted", "chart.bar", "info.circle", "slider.horizontal.3", "arrow.triangle.branch",
     ]
     @State var tab = 0
+    @State var search = ""
     @State var part = Profile.general
     @State var login = SMAppService.mainApp.status == .enabled
     @State var tally = Metrics.current
@@ -73,10 +76,16 @@ private struct LocalEditor: View {
                         in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading) {
                         Text("轻改").font(.title3.bold())
-                        Text("版本 3.7.1").foregroundStyle(.secondary).font(.caption)
+                        Text(QingGai.candidate ? "4.0 候选" : "版本 4.0.0").foregroundStyle(.secondary).font(
+                            .caption)
                     }
                 }.padding(10).padding(.bottom, 12)
-                ForEach(0..<Self.tabs.count, id: \.self) { i in
+                TextField("搜索设置页", text: $search).textFieldStyle(.roundedBorder)
+                ForEach(
+                    Self.tabs.indices.filter {
+                        search.isEmpty || Self.tabs[$0].localizedCaseInsensitiveContains(search)
+                    }, id: \.self
+                ) { i in
                     Button {
                         tab = i; tally = .current; login = SMAppService.mainApp.status == .enabled
                     } label: {
@@ -85,7 +94,7 @@ private struct LocalEditor: View {
                                 tab == i ? Color.white : Color.indigo)
                             Text(Self.tabs[i]).fontWeight(tab == i ? .semibold : .regular)
                             Spacer()
-                        }.padding(.horizontal, 11).frame(height: 34)
+                        }.padding(.horizontal, 11).frame(height: 30)
                             .foregroundStyle(tab == i ? Color.white : Color.primary)
                             .background(
                                 tab == i ? Color.indigo : Color.clear, in: RoundedRectangle(cornerRadius: 8)
@@ -94,7 +103,9 @@ private struct LocalEditor: View {
                     }.buttonStyle(.plain)
                 }
                 Spacer()
-                Label(services.list.current?.name ?? "未启用服务", systemImage: "bolt.circle").lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                Label(services.list.current?.name ?? "未启用服务", systemImage: "bolt.circle").lineLimit(1).font(
+                    .caption
+                ).foregroundStyle(.secondary)
                     .padding(10)
             }.padding(12).frame(width: 177).background(.thinMaterial)
             Divider()
@@ -103,10 +114,11 @@ private struct LocalEditor: View {
                 Form { page }.formStyle(.grouped).scrollContentBackground(.hidden).id(tab)
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }.background(Color(nsColor: .windowBackgroundColor)).tint(.indigo).frame(
-            minWidth: 734, minHeight: 532)
-            .onChange(of: services.openSettings, initial: true) { _, open in
-                if open { tab = 1; services.openSettings = false }
-            }
+            minWidth: 734, minHeight: 532
+        )
+        .onChange(of: services.openSettings, initial: true) { _, open in
+            if open { tab = 1; services.openSettings = false }
+        }
     }
     func hint(_ s: String) -> some View {
         Text(s).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -120,7 +132,7 @@ private struct LocalEditor: View {
                     ForEach(Speed.allCases, id: \.rawValue) { s in Text(s.title).tag(s.rawValue) }
                 }.pickerStyle(.segmented)
                 hint(
-                    ["根据问题难度调整改写程度，通常调用一次。", "只做必要的润色，使用更少上文。", "先改写，再由同一模型复核。每次最多两次请求，用量较高。"][
+                    ["根据问题难度调整改写程度，通常调用一次。", "只做必要的润色，使用更少上文。", "先改写，再核对原意和条件。可单独选择复核模型。"][
                         Speed(rawValue: speed)?.rawValue ?? 0])
                 Picker("默认优化方式", selection: $style) {
                     ForEach(Style.allCases, id: \.rawValue) { s in Text(s.name).tag(s.rawValue) }
@@ -128,21 +140,29 @@ private struct LocalEditor: View {
                 Toggle("总是先对比，确认后再回填", isOn: $review)
                 hint("数字、单位或重要条件可能变化时，轻改始终会等待确认。")
             }
-            Section("启动与显示") {
-                Toggle("在 ChatGPT 聊天窗口内显示星光", isOn: inverted($hidden))
-                Toggle(
-                    "登录 Mac 时打开轻改",
-                    isOn: Binding(
-                        get: { login },
-                        set: { v in
-                            if v != (SMAppService.mainApp.status == .enabled) { owner.toggleLogin() }
-                            login = SMAppService.mainApp.status == .enabled
-                        }))
-                LabeledContent("ChatGPT 控制权限") {
-                    if ChatAccess.allowed() {
-                        Label("已允许", systemImage: "checkmark.circle").foregroundStyle(.green)
-                    } else {
-                        Button("请求权限") { owner.askPermission() }
+            if owner.standalone {
+                Section("独立试用") {
+                    hint("此窗口不会连接聊天应用或启用全局快捷键。可在外观与动画里试用星光按钮。")
+                }
+            } else {
+                Section("启动与显示") {
+                    Toggle("在 ChatGPT 和 Codex 窗口内显示星光", isOn: inverted($hidden))
+                    Toggle(
+                        "登录 Mac 时打开轻改",
+                        isOn: Binding(
+                            get: { login },
+                            set: { v in
+                                if v != (SMAppService.mainApp.status == .enabled) { owner.toggleLogin() }
+                                login = SMAppService.mainApp.status == .enabled
+                            }))
+                    ForEach(["com.openai.chat", "com.openai.codex"], id: \.self) { host in
+                        LabeledContent(host == "com.openai.chat" ? "ChatGPT 控制权限" : "Codex 控制权限") {
+                            if ChatAccess.allowed(host: host) {
+                                Label("已允许", systemImage: "checkmark.circle").foregroundStyle(.green)
+                            } else {
+                                Button("请求权限") { _ = ChatAccess.allowed(prompt: true, host: host) }
+                            }
+                        }
                     }
                 }
             }
@@ -160,7 +180,7 @@ private struct LocalEditor: View {
                 }.disabled(off)
             }
             Section("选择依据") {
-                hint("智能筛选在本机查找最近已加载的 20 轮，优先参考同一编号、最新更正和相关话题。最多引用 5 轮。固定轮数会取最近的可用片段。")
+                hint("智能筛选优先检查最近 20 轮，必要时扩大到已加载的 60 轮，优先参考同一编号、最新更正和相关话题。最多引用 5 轮。固定轮数会取最近的可用片段。")
                 hint("极速最多 1,900 字，普通问题最多 5,000 字，复杂问题和深度模式最多 12,000 字。看不到可靠上文时仅改草稿。")
                 hint("按住 Option 点星光可在本机预览，按住 Shift 点星光可跳过上文。")
             }
@@ -181,26 +201,24 @@ private struct LocalEditor: View {
                 LocalEditor("blockedTerms3", terms: true)
             }
             Section("数据保护") {
-                hint("自动拦截常见凭据并遮盖上文中能识别的手机、邮箱等。当前草稿不会自动脱敏。请先去除机密，识别可能遗漏。")
-                hint("最多 5 次成功回填保存在内存中，每条保留 10 分钟。更换输入框或退出时清空。除主动复制外，回填会临时使用系统剪贴板。")
+                hint("自动拦截常见凭据并遮盖上文中能识别的手机、邮箱等。当前草稿可在优化与隐私里开启脱敏。请先去除机密，识别可能遗漏。")
+                hint("最多 5 次成功回填保存在内存中，每条保留 10 分钟。更换输入框或退出时清空。可直接写入时优先直接写入。剪贴板兼容模式会临时使用系统剪贴板。")
                 Button("清空本次改写记录") {
                     owner.clearEdits(); owner.info("本次改写记录已清空")
                 }
             }
         case 5:
-            Section("在 ChatGPT 输入框中") {
-                LabeledContent("一键优化或取消", value: "⌃ ⌥ P")
-                LabeledContent("还原上一步", value: "⌃ ⌥ Z")
-                LabeledContent("查看对比和版本", value: "⌃ ⌥ D")
+            ShortcutSettings(owner: owner)
+            Section("在目标应用中") {
                 LabeledContent("预览可用上文，不联网", value: "⌥ 点击")
                 LabeledContent("这次仅改草稿", value: "⇧ 点击")
-                LabeledContent("展开快捷工具栏", value: "悬停 0.6 秒")
+                LabeledContent("展开快捷工具栏", value: "悬停 0.4 秒")
                 LabeledContent("收起快捷工具栏", value: "Esc")
                 LabeledContent("本次设置、上文筛选与版本", value: "右键星光或点 •••")
             }
             Section("按钮颜色") {
                 Label("紫色星光可优化，点运行中的方块可取消", systemImage: "sparkles").foregroundStyle(.indigo)
-                Label("绿色箭头可还原，回填 8 秒后星光恢复优化", systemImage: "arrow.uturn.backward").foregroundStyle(.teal)
+                Label("悬停后点还原，单击星光继续优化", systemImage: "arrow.uturn.backward").foregroundStyle(.teal)
                 Label("橙色按钮等待你核对后决定", systemImage: "doc.on.doc").foregroundStyle(.orange)
             }
         case 6: MotionSettings(owner: owner)
@@ -227,20 +245,24 @@ private struct LocalEditor: View {
                     Button("刷新") { tally = .current }
                     Button("清零…") { confirm = true }.confirmationDialog("清空本机使用统计？", isPresented: $confirm) {
                         Button("清零", role: .destructive) {
+                            UserDefaults.standard.removeObject(forKey: Ledger.storage);
                             Metrics.update { $0 = Metrics() }; tally = .current
                         }
                     }
                 }
             }
+        case 9: V4Controls(owner: owner)
+        case 10: RouteSettings(store: services)
         default:
+            Section { CheckVersion() }
             Section {
-                Label("轻改 3.7.1", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
+                Label("轻改 4.0.0", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
                 Text("在当前聊天里写清楚你真正想问的问题。")
                 hint("轻改只更新草稿，发送由你决定。它是独立的 Mac 菜单栏工具。")
             }
             Section("第一次使用") {
                 hint("按住星光拖动，单击优化。右键打开本次设置，组合优化模式、方式和上文。点「设为默认」并保存后才会影响以后的一键优化。")
-                hint("如需重新授权，请打开系统设置 → 隐私与安全 → 系统与 App 保护覆盖，允许轻改访问 ChatGPT。")
+                hint("如需重新授权，请打开系统设置 → 隐私与安全 → 系统与 App 保护覆盖，允许轻改访问 ChatGPT 或 Codex。")
             }
         }
     }

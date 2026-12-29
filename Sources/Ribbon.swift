@@ -6,6 +6,20 @@ struct Dock: Equatable {
     var side: Side
     var rowY: Double = 0  // distance from top, in flipped local coordinates
     static let row = 38.0
+    var insetForStar = 0.0
+    // Extend only the glass behind the fixed star. Keep the original hit regions.
+    func joined(to pin: CGPoint, in box: CGRect) -> Dock {
+        guard side == .left || side == .right, abs(frame.midY - pin.y) < 0.5 else { return self }
+        var v = self
+        let edge = side == .left ? pin.x + 19 : pin.x - 19
+        let inset = side == .left ? edge - frame.maxX : frame.minX - edge
+        guard inset > 0 else { return self }
+        if side == .right { v.frame.origin.x -= inset }
+        v.frame.size.width += inset
+        guard box.contains(v.frame) else { return self }
+        v.insetForStar = inset
+        return v
+    }
     static func plan(
         _ pin: CGPoint, in box: CGRect, avoid: CGRect, span: Double, details: Bool, space: Double = 25
     ) -> Self? {
@@ -53,10 +67,20 @@ struct Strip: Equatable {
     var phase = Phase.idle
     var width: Double = 184
     static func menu(_ s: HUD, _ p: Phase) -> Self {
+        let raw = UserDefaults.standard.string(forKey: "v4.tools") ?? "优化,访谈,上文"
+        var list = [QuickAction]()
+        for name in raw.components(separatedBy: CharacterSet(charactersIn: ",，、 ")) {
+            if let a = QuickAction(rawValue: name),
+                [QuickAction.optimize, .interview, .preview, .draft, .studio, .isolated].contains(a),
+                !list.contains(a), list.count < 4
+            {
+                list.append(a)
+            }
+        }
         let items: [QuickAction] =
             p == .undoable
             ? [.undo, .compare, .again, .more]
-            : s.useFocus ? [.focus, .more] : [.optimize, .preview, .draft, .more]
+            : s.useFocus ? [.focus, .more] : (list.isEmpty ? [.optimize] : list) + [.more]
         return Self(actions: items, tools: true, phase: p, width: items.reduce(10) { $0 + $1.span })
     }
     static func status(_ b: Beat, _ s: HUD, _ k: MistOptions, _ detailed: Bool) -> Self {
@@ -105,8 +129,8 @@ struct Strip: Equatable {
         let y = d.rowY + 1
         if tools {
             let a: [QuickAction] = d.side == .left ? Array(actions.reversed()) : actions
-            let scale = (d.frame.width - 10) / (width - 10)
-            var x = 5.0
+            let scale = (d.frame.width - d.insetForStar - 10) / (width - 10)
+            var x = 5.0 + (d.side == .right ? d.insetForStar : 0)
             return a.map { key in
                 let size = key.span * scale
                 defer { x += size }
@@ -197,7 +221,7 @@ struct Strip: Equatable {
         let ink = tone(dark ? 0xf7f6ff : 0x25263a), muted = tone(dark ? 0xc8c9df : 0x63647c)
         let accent = tone(dark ? 0xc6bbff : 0x5a43cd)
         let edge = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.55, dy: 0.55), xRadius: 18.5, yRadius: 18.5)
-        let op: Double = trans ? 0.82 : 1
+        let op: Double = trans ? 0.62 : 1
         NSGradient(
             starting: tone(dark ? 0x38364d : 0xffffff, op), ending: tone(dark ? 0x212135 : 0xf2f1fc, op))?
             .draw(in: bounds, angle: 90)

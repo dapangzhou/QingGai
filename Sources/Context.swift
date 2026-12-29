@@ -76,7 +76,7 @@ enum Privacy {
                 of: #"(?i)(?:oc_sk_|sk-proj-|ghp_|github_pat_)[\w\-]{12,}"#, options: .regularExpression)
                 != nil
     }
-    private static let masks: [(NSRegularExpression, String)] = [
+    static let masks: [(NSRegularExpression, String)] = [
         (#"(?i)https?://[^\s/?#]+@[^\s，。；]+|(?:https?://[^\s?#]+)[?#][^\s，。；]+"#, "[敏感链接]"),
         (#"(?i)[a-z0-9_.+\-]+@[a-z0-9.\-]+\.[a-z]{2,}"#, "[邮箱]"),
         (#"(?<![0-9])(?:\+?86[\s-]?)?1[3-9]\d[\s-]?\d{4}[\s-]?\d{4}(?![0-9])"#, "[手机号]"),
@@ -109,6 +109,7 @@ enum ContextRules {
         {
             return false
         }
+        if d.range(of: #"^q[0-9]+\s*[:：]"#, options: .regularExpression) != nil { return true }
         if let r = d.range(of: Material.lead, options: .regularExpression), r.upperBound < d.endIndex,
             !Fit.contains(String(d[..<r.upperBound]), "上文|刚才|之前|原方案|你说的|earlier|previous|above")
         {
@@ -225,12 +226,14 @@ enum ContextRules {
         return set
     }
     // The entire raw turn is checked before cutting excerpts. Never split secrets into fragments.
-    static func prepare(_ raw: [Turn], draft: String, scope: Scope, budget: Int = 5000) -> History {
+    static func prepare(
+        _ raw: [Turn], draft: String, scope: Scope, budget: Int = 5000, expanded: Bool = false
+    ) -> History {
         var filtered = false
         var safe = [Turn]()
         var lastUsable = false
         let terms = Privacy.words
-        var window = raw.suffix(scope.limit)
+        var window = raw.suffix(scope == .related && expanded ? 60 : scope.limit)
         // A redacted topic boundary must still block unrelated older turns.
         if scope == .related,
             let i = window.lastIndex(where: {
@@ -265,6 +268,20 @@ enum ContextRules {
             func tokens(_ text: String) -> Set<String> { grams(text).subtracting(ignore) }
             func ids(_ text: String) -> Set<String> {
                 Set(TextPolicy.matches(text.lowercased(), Audit.idPattern))
+            }
+            if Fit.contains(draft, #"(?i)^\s*q[0-9]+\s*[:：]"#) {
+                let labels = TextPolicy.matches(draft.uppercased(), #"Q[0-9]+"#)
+                let ranked = safe.indices.reversed().filter { i in
+                    let numbers = Set(TextPolicy.matches(safe[i].assistant.uppercased(), #"Q[0-9]+"#))
+                    return !numbers.isDisjoint(with: labels)
+                }.prefix(5)
+                guard !ranked.isEmpty else { return .empty("未找到题号 · 仅当前草稿") }
+                let turns = ranked.reversed().map { safe[$0] }
+                let selected = prepare(turns, draft: draft, scope: .five, budget: budget)
+                let supplied = Set(
+                    selected.turns.flatMap { TextPolicy.matches($0.assistant.uppercased(), #"Q[0-9]+"#) })
+                guard Set(labels).isSubset(of: supplied) else { return .empty("题号不完整 · 仅当前草稿") }
+                return selected
             }
             let query = tokens(draft), spec = ids(draft)
             let keys = safe.map { tokens(String($0.user.prefix(8000)) + " " + clip($0.assistant, 1800)) }

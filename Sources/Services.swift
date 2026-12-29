@@ -130,7 +130,7 @@ struct ModelService: Codable, Identifiable, Equatable, Sendable {
         while base.hasSuffix("/") { base.removeLast() }
         guard base.count <= 512, !Privacy.secret(base),
             let parts = URLComponents(string: base, encodingInvalidCharacters: false),
-            parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+            (parts.scheme?.lowercased() == "https" || local), let host = parts.host, !host.isEmpty,
             parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
             !base.contains("%"), !base.contains("\\"), !parts.path.split(separator: "/").contains(".."),
             (1...65535).contains(parts.port ?? 443),
@@ -197,7 +197,9 @@ struct ServiceList: Codable, Equatable {
 }
 
 enum Vault {
-    static let service = "local.qinggai.chatprompt.go"
+    static let service =
+        (Bundle.main.bundleIdentifier?.hasSuffix(".candidate") == true
+            ? "local.qinggai.chatprompt.candidate.go" : "local.qinggai.chatprompt.go")
     static func query(_ profile: ModelService) throws -> [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,

@@ -22,7 +22,7 @@ import AppKit
     override init(frame: NSRect) {
         super.init(frame: frame)
         wantsLayer = true; layer?.cornerRadius = 14; layer?.masksToBounds = true
-        addSubview(badge); addSubview(badge.ribbon)
+        addSubview(badge.ribbon); addSubview(badge)
         badge.ribbon.isHidden = true; badge.ribbon.blendingMode = .withinWindow
         badge.moveRibbon = { [weak self] frame in
             guard let self else { return }
@@ -100,6 +100,7 @@ import AppKit
             simulate(.generate, a == .draft ? "仅改草稿 · 模拟中" : "本机模拟中，点方块可取消", count: a == .draft ? 0 : 3)
             let w = DispatchWorkItem { [weak self] in self?.simulate(.done, "已回填示例，8 秒后恢复星光") }
             pending = w; DispatchQueue.main.asyncAfter(deadline: .now() + 2.8, execute: w)
+        case .interview, .studio, .isolated: simulate(.idle, a.title + " · 本机示例")
         case .more: menuMock()
         }
     }

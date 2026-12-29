@@ -114,6 +114,14 @@ struct Composer {
         return Composer(pid: pid, window: w, field: f, frame: rect, winFrame: win)
     }
     var value: String? { AX.attr(field, "AXValue") as? String }
+    var selectedRange: NSRange? {
+        guard let v = AX.attr(field, "AXSelectedTextRange"), CFGetTypeID(v) == AXValueGetTypeID() else {
+            return nil
+        }
+        var r = CFRange()
+        guard AXValueGetValue(v as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0 else { return nil }
+        return NSRange(location: r.location, length: r.length)
+    }
     var selection: String? { AX.attr(field, "AXSelectedText") as? String }
     var length: Int? { (AX.attr(field, "AXNumberOfCharacters") as? NSNumber)?.intValue }
     var embedded: Bool {
@@ -159,16 +167,35 @@ struct Composer {
         down.flags = [.maskCommand]; up.flags = [.maskCommand]
         down.postToPid(pid); up.postToPid(pid)
     }
-    @MainActor func replace(raw: String, with text: String) async throws -> String {
+    @MainActor func replace(raw: String, with text: String, validate: () -> Bool = { true }) async throws
+        -> String
+    {
         try Task.checkCancellation()
         guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
+        let mode = UserDefaults.standard.integer(forKey: "v4.write")
+        guard mode != 3, validate() else { throw Problem("仅预览或目标未经验证") }
+        var direct = DarwinBoolean(false)
+        if mode != 1, AXUIElementIsAttributeSettable(field, "AXValue" as CFString, &direct) == .success,
+            direct.boolValue,
+            (AX.attr(field, "AXRole") as? String) == "AXTextArea", AX.classes(field).isEmpty
+        {
+            guard current(raw), validate(), !embedded else { throw Problem("目标已变化") }
+            let rc = AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString)
+            if rc == .success {
+                try await Task.sleep(nanoseconds: 320_000_000)
+                guard current(text), validate() else { throw Problem("无法核对直接写入，请检查输入框") }
+                return text
+            }
+        }
+        guard mode != 2 else { throw Problem("隐私优先，未借用剪贴板，请手动复制") }
         let backup = try ClipboardSnapshot()
+        guard validate(), current(raw), !embedded else { throw Problem("回填目标已改变") }
         try command(0)
         var selected = false
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 25_000_000)
             guard current(raw) else { throw Problem("草稿已变，未覆盖") }
-            if let s = selection, !TextPolicy.plain(s).isEmpty, TextPolicy.sameContent(s, raw) {
+            if let s = selection, !TextPolicy.plain(s).isEmpty, s == raw {
                 selected = true; break
             }
         }
@@ -178,7 +205,7 @@ struct Composer {
         try Task.checkCancellation()
         try backup.place(text)
         defer { backup.restore() }
-        guard current(raw), let s = selection, TextPolicy.sameContent(s, raw), backup.stillOurs else {
+        guard validate(), !embedded, current(raw), let s = selection, s == raw, backup.stillOurs else {
             throw Problem("编辑状态已变，已停止回填")
         }
         try command(9)
@@ -192,7 +219,7 @@ struct Composer {
                 updated = nil
             }
         }
-        guard let result = updated else { throw Problem("未确认回填，请检查输入框") }
+        guard let result = updated, validate() else { throw Problem("未确认回填，请检查输入框") }
         return result
     }
 }
@@ -237,12 +264,13 @@ struct Composer {
 }
 
 enum ChatAccess {
-    static func allowed(prompt: Bool = false) -> Bool {
+    static func allowed(prompt: Bool = false, host: String? = nil) -> Bool {
         var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
         if #available(macOS 27.3, *) {
             // The string matches the 27.3 SDK constant. Referencing the symbol directly
             // prevents compiling with older SDKs even inside this availability check.
-            options["AXTrustedCheckOptionTargetBundleIdentifier"] = "com.openai.codex"
+            options["AXTrustedCheckOptionTargetBundleIdentifier"] =
+                host ?? Composer.app?.bundleIdentifier ?? "com.openai.codex"
         }
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
@@ -270,8 +298,10 @@ enum ChatAccess {
             }
         }
         guard AXObserverCreate(pid, callback, &created) == .success, let created,
-              AXObserverAddNotification(created, root, kAXFocusedUIElementChangedNotification as CFString,
-                  Unmanaged.passUnretained(self).toOpaque()) == .success else { return }
+            AXObserverAddNotification(
+                created, root, kAXFocusedUIElementChangedNotification as CFString,
+                Unmanaged.passUnretained(self).toOpaque()) == .success
+        else { return }
         observer = created
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
     }
@@ -298,25 +328,33 @@ enum ChatAccess {
 
     // Read-only hit testing avoids walking an entire long thread. Only accept a real
     // composer in this window. No coordinate clicks, draft reads or focus changes.
-    private func locate(_ root: AXUIElement, pid: pid_t, window: AXUIElement, bounds: CGRect,
-                        deadline: Double) -> Composer? {
+    private func locate(
+        _ root: AXUIElement, pid: pid_t, window: AXUIElement, bounds: CGRect,
+        deadline: Double
+    ) -> Composer? {
         for inset in [105.0, 145.0, 76.0] {
             guard ProcessInfo.processInfo.systemUptime < deadline else { break }
             var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(root, Float(bounds.midX + bounds.width * 0.1),
-                    Float(bounds.maxY - inset), &hit) == .success, var node = hit else { continue }
+            guard
+                AXUIElementCopyElementAtPosition(
+                    root, Float(bounds.midX + bounds.width * 0.1),
+                    Float(bounds.maxY - inset), &hit) == .success, var node = hit
+            else { continue }
             for _ in 0..<5 {
                 guard ProcessInfo.processInfo.systemUptime < deadline,
-                      let role = AX.attr(node, "AXRole") as? String else { break }
+                    let role = AX.attr(node, "AXRole") as? String
+                else { break }
                 if role == "AXTextArea" || role == "AXTextField" {
                     if let owner = AX.element(node, "AXWindow"), CFEqual(owner, window),
-                       let c = layout(node, pid: pid, window: window, bounds: bounds, known: false) {
+                        let c = layout(node, pid: pid, window: window, bounds: bounds, known: false)
+                    {
                         return c
                     }
                     break
                 }
                 guard ["AXStaticText", "AXGroup", "AXParagraph"].contains(role),
-                      let parent = AX.element(node, "AXParent") else { break }
+                    let parent = AX.element(node, "AXParent")
+                else { break }
                 node = parent
             }
         }
@@ -358,8 +396,7 @@ enum ChatAccess {
         if let old = lastWindow, !CFEqual(old, w) { clear() }
         lastWindow = w
         let focused = AX.element(root, "AXFocusedUIElement")
-        if let f = focused, (AX.attr(f, "AXSubrole") as? String) == "AXSecureTextField"
-        {
+        if let f = focused, (AX.attr(f, "AXSubrole") as? String) == "AXSecureTextField" {
             return nil
         }
         if let old = cached, pid == old.pid, CFEqual(w, old.window),
@@ -372,7 +409,8 @@ enum ChatAccess {
         let codex = host.bundleIdentifier == "com.openai.codex"
         let focusRole = focused.flatMap { AX.attr($0, "AXRole") as? String }
         let neutral = focused == nil || focusRole == "AXWindow" || focusRole == "AXGroup"
-        let eligible = codex && neutral && (AX.attr(w, "AXSubrole") as? String) == "AXStandardWindow"
+        let eligible =
+            codex && neutral && (AX.attr(w, "AXSubrole") as? String) == "AXStandardWindow"
             && (AX.attr(w, "AXModal") as? Bool) != true
         if start < nextScan {
             if eligible && recovery.waiting { waitingWindow = bounds }
@@ -390,7 +428,9 @@ enum ChatAccess {
         ]
         let keys = ["AXRole", "AXDOMClassList", "AXChildren"] as CFArray
         for _ in 0..<170 {
-            guard ProcessInfo.processInfo.systemUptime - start < 0.095, let item = queue.popLast() else { break }
+            guard ProcessInfo.processInfo.systemUptime - start < 0.095, let item = queue.popLast() else {
+                break
+            }
             var result: CFArray?
             guard
                 AXUIElementCopyMultipleAttributeValues(

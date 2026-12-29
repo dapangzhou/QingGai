@@ -12,7 +12,7 @@ import Foundation
         }
         func assess(_ draft: String, _ result: String, _ h: History = .empty("")) async throws -> EditOutcome
         {
-            try await Engine.pipeline(draft, style: .smart, history: h, speed: .smart) { prev in
+            try await Engine.pipeline(draft, style: .smart, history: h, speed: .smart, maxCalls: 1) { prev in
                 precondition(prev == nil)
                 return result
             }

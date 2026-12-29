@@ -94,6 +94,7 @@ struct PlacementArea: Equatable {
 }
 
 enum QuickAction: String {
+    case interview = "访谈", studio = "工作台", isolated = "隔离"
     case optimize = "优化", focus = "定位输入框", preview = "上文", draft = "仅草稿", more = "•••"
     case undo = "还原", compare = "对比", again = "再优化", stop = "停止", retry = "重试", verify = "核对"
     var title: String { self == .more ? "更多" : rawValue }

@@ -5,13 +5,22 @@ import SwiftUI
 struct ThreadStamp {
     let composer: Composer
     private let container: AXUIElement?
-    private let document: Int?
+    let document: Int?
+    var identified: Bool { document != nil && container != nil }
     init(_ c: Composer) {
         composer = c; container = Transcript.container(c.field)
-        document = (AX.attr(c.window, "AXDocument") as? String)?.hashValue
+        document = Self.id(c)
+    }
+    static func id(_ c: Composer) -> Int? {
+        guard let s = AX.attr(c.window, "AXDocument") as? String,
+            s.range(
+                of: #"(?i)(?:/c/|/conversation/|/thread/|/threads/)[a-z0-9_-]{6,}"#,
+                options: .regularExpression) != nil
+        else { return nil }
+        return s.hashValue
     }
     func matches(_ c: Composer) -> Bool {
-        guard c.identical(to: composer), document == (AX.attr(c.window, "AXDocument") as? String)?.hashValue
+        guard c.identical(to: composer), document == Self.id(c)
         else { return false }
         let host = Transcript.container(c.field)
         if let container, let host { return CFEqual(container, host) }
@@ -333,5 +342,17 @@ struct DeckStatus: Equatable {
     func undo() { guard status.undo, active() != nil else { return }; close(); owner?.undo() }
     func lock() { owner?.togglePositionLock() }
     func reset() { owner?.resetPosition() }
+    func studio() {
+        guard !busy, let (_, raw) = active(), let target, let owner else { return }
+        var context = History.empty("独立工作台")
+        if let history, plan.mask != nil, !stale, plan.baseline == HistoryOptions.current, target.identified,
+            let chosen = try? plan.apply(history)
+        {
+            context = chosen
+        }
+        let choice = plan
+        close(animated: false)
+        owner.openStudio(0, seed: raw, doc: target.document, context: context, speed: choice.speed)
+    }
     func settings() { close(); owner?.settings() }
 }

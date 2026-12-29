@@ -3,6 +3,18 @@ import Carbon.HIToolbox
 import ServiceManagement
 
 final class Hotkey {
+    static let alphabet = Dictionary(
+        uniqueKeysWithValues: zip(
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ".map(String.init),
+            [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6]))
+    static let labels = ["优化或取消", "还原", "对比", "深度访谈", "打开工作台", "完全隔离"]
+    static let factory = [kVK_ANSI_P, kVK_ANSI_Z, kVK_ANSI_D, -1, -1, -1]
+    static var codes: [Int] {
+        guard let a = UserDefaults.standard.array(forKey: "v4.keys") as? [Int], a.count == 6,
+            a.allSatisfy({ $0 == -1 || alphabet.values.contains($0) })
+        else { return factory }; return a
+    }
+    var registered: Int { keys.count }
     private var handler: EventHandlerRef?
     private var keys = [UInt32: EventHotKeyRef]()
     var enabled: Bool { keys[1] != nil }
@@ -30,8 +42,8 @@ final class Hotkey {
             for key in keys.values { UnregisterEventHotKey(key) }
             keys.removeAll(); return
         }
-        for (index, code) in [kVK_ANSI_P, kVK_ANSI_Z, kVK_ANSI_D].enumerated() {
-            let id = UInt32(index + 1)
+        for (index, code) in Self.codes.enumerated() where code >= 0 {
+            let id = UInt32(index + (index < 3 ? 1 : 2))
             if keys[id] != nil { continue }
             var value: EventHotKeyRef?
             let hot = EventHotKeyID(signature: 0x51474950, id: id)
@@ -120,7 +132,8 @@ final class Hotkey {
             return p
         }
         win = panel(badge.frame.size); win.contentView = badge; win.hasShadow = false
-        strip = panel(CGSize(width: 180, height: 38)); strip.contentView = badge.ribbon
+        strip = panel(CGSize(width: 180, height: 38)); strip.contentView = badge.ribbon;
+        strip.hasShadow = false
         note = panel(CGSize(width: 100, height: 30)); note.ignoresMouseEvents = true
         let back = NSView(); back.wantsLayer = true; back.layer?.cornerRadius = 10
         back.layer?.backgroundColor = NSColor(srgbRed: 0.103, green: 0.105, blue: 0.151, alpha: 0.95).cgColor
@@ -135,7 +148,9 @@ final class Hotkey {
             guard let self else { return }
             guard let rect else { self.strip.orderOut(nil); return }
             self.strip.setFrame(rect, display: true)
-            if self.win.isVisible && !self.strip.isVisible { self.strip.orderFrontRegardless() }
+            if self.win.isVisible && !self.strip.isVisible {
+                self.strip.order(.below, relativeTo: self.win.windowNumber)
+            }
         }
     }
     func place() {
@@ -148,7 +163,9 @@ final class Hotkey {
     }
     func configure(_ region: PlacementArea, input: CGRect, temporary: Bool = false) {
         area = region; self.input = input; automatic = region.automatic(input)
-        if store.locked && store.saved == nil && !temporary { store.saved = WindowPin(automatic, in: region.window) }
+        if store.locked && store.saved == nil && !temporary {
+            store.saved = WindowPin(automatic, in: region.window)
+        }
         if let grip {
             screen = region.visible(grip.cursor)
             pin = grip.pin(in: screen)
@@ -177,7 +194,8 @@ final class Hotkey {
         guard let region = PlacementArea(window: window, screens: NSScreen.screens.map({ $0.visibleFrame }))
         else { hide(); return }
         // A window-only anchor is geometry, never a target for focus or paste.
-        let target = input.map { PlacementArea.fromAX($0, top: top) }
+        let target =
+            input.map { PlacementArea.fromAX($0, top: top) }
             ?? CGRect(x: window.maxX - 36, y: window.minY + 100, width: 14, height: 12)
         configure(region, input: target, temporary: input == nil)
         activeTip = state.tip; forceNote = notify
@@ -185,7 +203,9 @@ final class Hotkey {
             if fading { fading = false; win.alphaValue = 1; win.ignoresMouseEvents = false }
             badge.show(state, settings: .current)
             if !win.isVisible { win.orderFrontRegardless() }
-            if badge.ribbon.dock != nil && !strip.isVisible { strip.orderFrontRegardless() }
+            if badge.ribbon.dock != nil && !strip.isVisible {
+                strip.order(.below, relativeTo: win.windowNumber)
+            }
         } else {
             badge.suspend(); win.orderOut(nil)
         }

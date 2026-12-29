@@ -7,7 +7,7 @@ tmp="$(mktemp -d "${base%/}/QingGai-tests.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 flags=(-swift-version 5 -target arm64-apple-macosx14.0 -D QINGGAI_TEST
        -parse-as-library -whole-module-optimization -Onone)
-core=(Sources/{Engine,Context,Policy,Audit,Services,ModelAPI}.swift)
+core=(Sources/{Engine,Context,Policy,Audit,Services,ModelAPI,V4Core}.swift)
 ui=("${core[@]}" Sources/{Composer,Motion,Placement,Ribbon,Mist,Panel}.swift)
 shots="$tmp/shots"
 if [[ -n "${QINGGAI_TEST_OUTPUT:-}" ]]; then
@@ -30,7 +30,7 @@ run_test() {
             "$binary" "$domain"
             "$binary" "$domain" --read
             ;;
-        InteractionChecks|DeckChecks|Views)
+        InteractionChecks|DeckChecks|Views|StudioChecks)
             mkdir -p "$dir"
             "$binary" "$dir"
             ;;
@@ -45,6 +45,8 @@ run_group() {
             run_test Checks "${core[@]}"
             run_test ContextChecks "${core[@]}" Sources/{Composer,Transcript}.swift
             run_test UpgradeChecks "${core[@]}"
+            run_test V4Checks "${core[@]}"
+            run_test StreamChecks "${core[@]}"
             ;;
         quality) run_test QualityChecks "${core[@]}" ;;
         focus) run_test FocusChecks "${core[@]}" ;;
@@ -54,7 +56,7 @@ run_group() {
         placement) run_test PlacementChecks "${ui[@]}" ;;
         interaction) run_test InteractionChecks "${ui[@]}" Sources/Playground.swift ;;
         deck) run_test DeckChecks Sources/*.swift ;;
-        views) run_test Views Sources/*.swift ;;
+        views) run_test Views Sources/*.swift; run_test StudioChecks Sources/*.swift ;;
         lab)
             echo "==> MotionLab"
             swiftc "${flags[@]}" 动画实验室/Sources/*.swift 动画实验室/Tests/*.swift -o "$tmp/MotionLab"

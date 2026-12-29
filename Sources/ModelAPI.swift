@@ -8,16 +8,20 @@ enum ModelAPI {
         var req = URLRequest(
             url: try service.endpoint(), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 42)
         req.httpMethod = "POST"
-        req.setValue("QingGai-Mac/3.7", forHTTPHeaderField: "User-Agent")
+        req.setValue("QingGai-Mac/4.0", forHTTPHeaderField: "User-Agent")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let provider = service.provider
         if provider.format == .messages {
-            req.setValue(key, forHTTPHeaderField: "x-api-key")
             req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-        } else if provider == .azure {
-            req.setValue(key, forHTTPHeaderField: "api-key")
-        } else {
-            req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        }
+        if !service.local {
+            if provider.format == .messages {
+                req.setValue(key, forHTTPHeaderField: "x-api-key")
+            } else if provider == .azure {
+                req.setValue(key, forHTTPHeaderField: "api-key")
+            } else {
+                req.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+            }
         }
         var body: [String: Any] = ["model": service.model, "stream": false]
         let user = ["role": "user", "content": input]
@@ -133,9 +137,18 @@ enum ModelAPI {
         #if QINGGAI_TEST
             throw Problem("离线测试禁止发起模型请求")
         #else
+            guard PrivacyLevel.current != .local || service.local else { throw Problem("仅本机模式禁止远程测试") }
+            try SerialPermit.shared.take()
+            defer { SerialPermit.shared.release() }
+            try Ledger.accept()
             let req = try probeRequest(service, key: key)
             do {
-                let (data, response) = try await Engine.session.data(for: req)
+                var usage: [String: Any]?
+                defer { Ledger.add(service, usage) }
+                let (data, response) = try await V4Transport.receive(req, service: service, partial: nil)
+                usage =
+                    ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["usage"]
+                    as? [String: Any]
                 let raw = try content(data, (response as? HTTPURLResponse)?.statusCode ?? 0, service: service)
                 guard !TextPolicy.plain(raw).isEmpty, !raw.contains("<think>") else {
                     throw Problem("未收到可用正文")
