@@ -2,15 +2,21 @@
 
 [中文](../README.md) · [License](../LICENSE) · [Security](../SECURITY.md)
 
-QingGai is a native Swift menu bar app for the ChatGPT desktop composer on Apple silicon Macs. It rewrites a draft in place, lets you compare changes and undo a rewrite, and leaves sending to you. The interface is in Simplified Chinese.
+QingGai is a native Swift menu bar app for the ChatGPT and Codex desktop composers on Apple silicon Macs. It rewrites a draft in place, lets you compare changes and undo a rewrite, and leaves sending to you. The interface is in Simplified Chinese.
 
 ![The floating toolbar in dark mode](images/toolbar.png)
 
-## Download QingGai 3.7.0
+## Download QingGai 3.7.1
 
-[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v3.7.0/QingGai-3.7.0-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.0)
+[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v3.7.1/QingGai-3.7.1-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.1)
 
-Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 3.7.0 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 3.7.1 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+
+## If the star disappears in Codex
+
+Version 3.7.1 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If you see **正在连接 Codex 输入框**, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
+
+When upgrading, quit QingGai and back up the previous app before replacing it. You can keep your existing model profiles. macOS may ask you to confirm accessibility and Keychain access again.
 
 ## Build and launch
 

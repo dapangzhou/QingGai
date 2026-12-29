@@ -162,7 +162,7 @@ final class Overlay: NSView {
         refresh()
     }
     func reveal() {
-        guard !controlOpen, near, !blocked, press == nil, !suspended else { return }
+        guard !timeline.state.waiting, !controlOpen, near, !blocked, press == nil, !suspended else { return }
         if visiblePhase.processing {
             details = true
         } else if prefs.tools && (visiblePhase == .idle || visiblePhase == .undoable) {
@@ -307,9 +307,10 @@ final class Overlay: NSView {
         if color { ribbon.appearance = NSAppearance(named: d ? .darkAqua : .aqua) }
         let newSession =
             state.started != prior.started || state.phaseAt(now) != prior.phaseAt(now)
-            || state.useFocus != prior.useFocus || state.verified != prior.verified || suspended
+            || state.waiting != prior.waiting || state.useFocus != prior.useFocus || state.verified != prior.verified || suspended
         dark = d; prefs = settings; suspended = false
         timeline.enter(state, at: now)
+        if state.waiting != prior.waiting { toolTip = state.waiting ? "正在连接 Codex 输入框，点按重试" : nil }
         if newSession || (!prefs.tools && toolsOpen) {
             // A state change under the pointer is never a fresh hover.
             if !state.phase.processing || !prior.phase.processing { dismiss() }
@@ -466,7 +467,7 @@ final class Overlay: NSView {
         let hoverT = motion ? ease((now - hoverStart) / 0.12) : 1
         hover = hoverFrom + ((near ? 1 : 0) - hoverFrom) * hoverT
         let target: Double =
-            (k.smart && !k.opaque && p == .idle) ? (s.browsing ? 0.25 : s.empty ? 0.4 : 0.9) : 1
+            (k.smart && !k.opaque && p == .idle) ? (s.waiting ? 0.75 : s.browsing ? 0.55 : s.empty ? 0.7 : 0.9) : 1
         if baseTarget != target || now == birth {
             baseFrom = now - birth < 0.04 ? target : base; baseStart = now; baseTarget = target
         }
@@ -487,7 +488,7 @@ final class Overlay: NSView {
             }
             factor *= 0.90 + 0.1 * appear
         }
-        let label = p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? "，可按 Control Option P 取消" : "")
+        let label = s.waiting ? "正在连接 Codex 输入框，点按重试" : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? "，可按 Control Option P 取消" : "")
         if lastAX != label { setAccessibilityLabel(label); lastAX = label }
         let r = k.diameter / 2
         hit = circ(bounds.midX, bounds.midY, r + 4)

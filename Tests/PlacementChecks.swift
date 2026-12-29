@@ -66,6 +66,39 @@ import AppKit
         let middle = WindowPin(.init(x: window.midX, y: window.midY), in: window)
         check(near(middle.center(in: resized), CGPoint(x: resized.midX, y: resized.midY)), "relative center")
         let f = Floating(store: store), v = f.badge
+        var shell = CodexShell()
+        for role in ["AXWindow", "AXButton", "AXButton", "AXButton"] + Array(repeating: "AXGroup", count: 5) {
+            shell.visit(role)
+        }
+        check(shell.matches(complete: true, bounds: window), "Codex empty renderer regression")
+        check(!shell.matches(complete: false, bounds: window), "no standby for partial scan")
+        check(!shell.matches(complete: true, bounds: input), "no standby for small panels")
+        for role in ["AXWebArea", "AXDialog", "AXSheet", "AXTextField", "AXSearchField", "AXTextArea"] {
+            var other = shell; other.visit(role)
+            check(!other.matches(complete: true, bounds: window), "reject non-shell " + role)
+        }
+        var recovery = RendererRecovery()
+        check(recovery.check(now: 10, shell: true) && recovery.waiting, "retry empty renderer")
+        check(!recovery.check(now: 10.5, shell: true) && recovery.waiting, "stay visible during cooldown")
+        check(recovery.check(now: 11, shell: true), "same PID retry")
+        check(!recovery.check(now: 12, shell: true), "retry backoff")
+        check(!recovery.check(now: 12.1, shell: false) && !recovery.waiting, "renderer recovered")
+        check(recovery.check(now: 12.2, shell: true), "second renderer reload")
+        let display = NSScreen.screens.first!.visibleFrame
+        let axWindow = PlacementArea.fromAX(display, top: NSScreen.screens.first!.frame.maxY)
+        f.showWaiting(window: axWindow)
+        check(f.waiting && f.presented && f.lastAvailable == nil, "visible standby without write target")
+        check(display.contains(f.win.frame), "standby stays on screen")
+        check(store.saved == nil, "standby does not move saved pin")
+        let mock = AXUIElementCreateApplication(getpid())
+        let editor = Composer(pid: getpid(), window: mock, field: mock, frame: axWindow.insetBy(dx: 60, dy: 80), winFrame: axWindow)
+        f.show(editor, state: HUD(empty: true), notify: false, showButton: true)
+        check(f.presented && !f.waiting && f.lastAvailable != nil, "restore normal editor without restart")
+        f.showWaiting(window: axWindow, tip: "正在重新连接")
+        check(f.lastAvailable == nil && f.note.isVisible, "discard stale target and display reconnect hint")
+        f.hide()
+        check(!f.presented && !f.waiting && !f.note.isVisible, "hide all when leaving host")
+        f.area = nil
         f.lock(true)
         f.configure(region, input: input)
         let lockedPin = f.pin

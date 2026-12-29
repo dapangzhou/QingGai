@@ -112,7 +112,7 @@ import ServiceManagement
     var lastSession: (field: Composer, id: UUID)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
-        status.button?.toolTip = "轻改 3.7.0 · 优化 ChatGPT 提示词"
+        status.button?.toolTip = "轻改 3.7.1 · 优化 ChatGPT 提示词"
         menu.delegate = self; status.menu = menu
         NSApp.servicesProvider = self
         NSUpdateDynamicServices()
@@ -132,6 +132,7 @@ import ServiceManagement
                 return
             }
             guard self.running == nil, !self.writing else { return }
+            if self.ui.waiting { self.retryConnection(); return }
             if self.browsing {
                 // The first click while browsing is only a request to focus the visible field.
                 if let old = self.ui.lastAvailable, let visible = self.passive.visible(),
@@ -164,7 +165,10 @@ import ServiceManagement
             default: break
             }
         }
-        ui.badge.options = { [weak self] in self?.deck.toggle() }
+        ui.badge.options = { [weak self] in
+            guard let self else { return }
+            if self.ui.waiting { self.retryConnection() } else { self.deck.toggle() }
+        }
         hot.onTap = { [weak self] key in
             if let app = self, app.deck.open {
                 switch key {
@@ -177,6 +181,7 @@ import ServiceManagement
                 return
             }
             if key == 4 { self?.ui.badge.dismiss(animated: true); return }
+            if let self, self.ui.waiting { self.retryConnection(); return }
             if key == 2 { self?.undo() } else if key == 3 { self?.compare() } else { self?.trigger() }
         }
         let main = NSMenu()
@@ -213,7 +218,7 @@ import ServiceManagement
     }
     func diagnose(_ ready: Bool) {
         let value =
-            "version=3.7.0\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+            "version=3.7.1\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
         if value == lastState { return }; lastState = value
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/QingGai")
@@ -221,7 +226,16 @@ import ServiceManagement
             at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? Data(value.utf8).write(to: dir.appendingPathComponent("status.txt"), options: .atomic)
     }
-    @objc func activated(_ note: Notification) { tick() }
+    func retryConnection() {
+        passive.retry()
+        lastEvent = "reconnect"
+        message("正在重新连接，请点一下 Codex 聊天输入框", 2.5)
+        tick()
+    }
+    @objc func activated(_ note: Notification) {
+        if Composer.app != nil { passive.retry() }
+        tick()
+    }
     @objc func tick() {
         if Date().timeIntervalSince(checkTime) > 1.5 {
             let was = hasPermission; hasPermission = ChatAccess.allowed(); checkTime = Date()
@@ -239,15 +253,21 @@ import ServiceManagement
         guard front, hasPermission, let c = Composer.active() else {
             if running != nil && !writing { cancel("focus-changed") }
             retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
-            if front, hasPermission, !hideBall, !writing, let field = passive.visible() {
+            let canDisplay = front && hasPermission && !hideBall && !writing
+            let field = canDisplay ? passive.visible() : nil
+            if let field {
                 browsing = true
                 let hint = lastEvent == "focus-editor" && noteUntil > Date()
                 let hud = HUD(tip: hint ? note : "", browsing: true, empty: true)
                 ui.show(field, state: hud, notify: hint, showButton: true)
                 deck.sync(field, browsing: true)
+            } else if canDisplay, let window = passive.waitingWindow {
+                deck.close(animated: false)
+                let hint = lastEvent == "reconnect" && noteUntil > Date()
+                ui.showWaiting(window: window, tip: hint ? note : "")
             } else {
                 deck.close(animated: false)
-                if !hasPermission { passive.clear() }
+                if !canDisplay { passive.clear() }
                 ui.hide()
             }
             diagnose(false); return
@@ -340,6 +360,7 @@ import ServiceManagement
         if !ChatAccess.allowed() { askPermission(); return }
         ui.badge.dismiss()
         guard let c = Composer.active(), let raw = c.value else {
+            if ui.waiting { retryConnection(); return }
             NSSound.beep(); lastEvent = "no-composer"; return
         }
         let preview = previewOnly
@@ -640,7 +661,7 @@ import ServiceManagement
             let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
             x.state = checked ? .on : .off; menu.addItem(x); return x
         }
-        row("轻改 3.7.0   ·   " + Speed.current.title)
+        row("轻改 3.7.1   ·   " + Speed.current.title)
         let active = services.list.current
         let entry = row("模型服务    " + (active?.name ?? "未启用"))
         let choices = NSMenu()

@@ -146,9 +146,9 @@ final class Hotkey {
         if win.frame.origin != origin { win.setFrameOrigin(origin) }
         badge.locate(CGPoint(x: win.frame.midX, y: win.frame.midY), in: screen, avoid: input)
     }
-    func configure(_ region: PlacementArea, input: CGRect) {
+    func configure(_ region: PlacementArea, input: CGRect, temporary: Bool = false) {
         area = region; self.input = input; automatic = region.automatic(input)
-        if store.locked && store.saved == nil { store.saved = WindowPin(automatic, in: region.window) }
+        if store.locked && store.saved == nil && !temporary { store.saved = WindowPin(automatic, in: region.window) }
         if let grip {
             screen = region.visible(grip.cursor)
             pin = grip.pin(in: screen)
@@ -160,14 +160,26 @@ final class Hotkey {
         place()
     }
     func show(_ f: Composer, state: HUD, notify: Bool, showButton: Bool) {
+        if lastAvailable?.identical(to: f) != true { badge.abortPress(); grip = nil }
+        lastAvailable = f
+        display(window: f.winFrame, input: f.frame, state: state, notify: notify, showButton: showButton)
+    }
+    var waiting: Bool { presented && lastAvailable == nil }
+    func showWaiting(window: CGRect, tip: String = "") {
+        if lastAvailable != nil { badge.abortPress(); grip = nil }
+        lastAvailable = nil
+        let hud = HUD(tip: tip, browsing: true, empty: true, waiting: true)
+        display(window: window, input: nil, state: hud, notify: !tip.isEmpty, showButton: true)
+    }
+    private func display(window frame: CGRect, input: CGRect?, state: HUD, notify: Bool, showButton: Bool) {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
-        let target = PlacementArea.fromAX(f.frame, top: top)
-        let window = PlacementArea.fromAX(f.winFrame, top: top)
+        let window = PlacementArea.fromAX(frame, top: top)
         guard let region = PlacementArea(window: window, screens: NSScreen.screens.map({ $0.visibleFrame }))
         else { hide(); return }
-        if let old = lastAvailable, !old.identical(to: f) { badge.abortPress(); grip = nil }
-        lastAvailable = f
-        configure(region, input: target)
+        // A window-only anchor is geometry, never a target for focus or paste.
+        let target = input.map { PlacementArea.fromAX($0, top: top) }
+            ?? CGRect(x: window.maxX - 36, y: window.minY + 100, width: 14, height: 12)
+        configure(region, input: target, temporary: input == nil)
         activeTip = state.tip; forceNote = notify
         if showButton {
             if fading { fading = false; win.alphaValue = 1; win.ignoresMouseEvents = false }

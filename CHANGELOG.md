@@ -1,5 +1,10 @@
 # 版本记录
 
+## [3.7.1 · Codex 星光恢复](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.1)
+
+- 修复 Codex 在启动或重载时暂时只提供窗口外框、星光随之消失的问题。自动重试，支持点击星光重新连接。
+- 增加长对话输入框定位，提升浏览和空稿时的星光可见度。等待连接时只显示按钮，不读取或改写内容。
+
 ## 3.7.0 · 多服务商与多密钥
 
 - 提供 30 个预设入口，含地区与协议选项，另支持自定义 Chat Completions、Messages、Responses 接口。

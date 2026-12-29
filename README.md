@@ -1,8 +1,8 @@
 # 轻改 · QingGai
 
-在 Mac 版 ChatGPT 的普通聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
+在 Mac 版 ChatGPT 或 Codex 的聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 
-**[下载轻改 3.7.0 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v3.7.0/QingGai-3.7.0-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.0)
+**[下载轻改 3.7.1 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v3.7.1/QingGai-3.7.1-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v3.7.1)
 
 Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。该安装包使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
@@ -12,7 +12,9 @@ Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖�
   <img src="docs/images/toolbar.png" width="620" alt="鼠标悬停在紫色星光上，展开仅草稿、上文和优化工具栏">
 </p>
 
-> **3.7.0 支持多家模型服务。** 可使用自己的 DeepSeek、智谱、通义千问、MiniMax、OpenAI、Claude、Gemini 等平台 API Key。共 30 个预设入口和 3 种自定义协议，详见[配置说明](使用说明.md)。升级后可继续使用原来的 OpenCode Go 配置。
+> **3.7.1 修复了 Codex 启动或重载时星光消失的问题。** 如果星光提示「正在连接 Codex 输入框」，轻改会自动重试。你也可以点一下星光，再点聊天输入框。等待连接时不会读取草稿或调用模型。[查看更新记录](CHANGELOG.md)
+>
+> **模型服务。** 可使用自己的 DeepSeek、智谱、通义千问、MiniMax、OpenAI、Claude、Gemini 等平台 API Key。共 30 个预设入口和 3 种自定义协议，详见[配置说明](使用说明.md)。升级后可继续使用原来的 OpenCode Go 配置。
 >
 > 优化时会把草稿、选中的上文和适用的表达偏好发给所选平台，按对应账号计量。预览上文在本机完成。轻改不会自动发送 ChatGPT 消息。
 
@@ -46,9 +48,11 @@ Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖�
 
 ## 快速上手
 
-1. 打开菜单栏魔法棒 → 轻改设置 → 模型服务，点击「添加服务」。
+从旧版升级时，先退出轻改并备份旧应用，再用新版替换。保留原有服务配置即可。macOS 可能要求重新授权或确认钥匙串访问。
+
+1. 点击菜单栏魔法棒，在「轻改设置 → 常规设置」按提示授权。进入「模型服务」，点击「添加服务」。
 2. 选择签发密钥的平台，核对地区和模型 ID，填入自己的 API Key。可先点「测试连接」，这会发送一条可能计费的固定请求。
-3. 点击「保存并启用」，回到 ChatGPT 输入框，写好草稿后点击星光。以后可从菜单栏「模型服务」切换配置。
+3. 点击「保存并启用」，回到 ChatGPT 或 Codex 的聊天输入框，写好草稿后点击星光。以后可从菜单栏「模型服务」切换配置。
 
 ## 从源码安装
 
@@ -82,7 +86,8 @@ bash build.sh "$HOME/Applications/轻改.app" && open "$HOME/Applications/轻改
 
 | 操作 | 效果 |
 | --- | --- |
-| 单击星光或 `⌃⌥P` | 优化。等候模型时再次按快捷键可取消 |
+| 单击星光 | 等待连接时重试，浏览对话时定位输入框，编辑草稿时优化 |
+| `⌃⌥P` | 优化。等候模型时再次按快捷键可取消 |
 | `Option` + 单击 | 本机预览上文 |
 | `Shift` + 单击 | 仅改当前草稿，仍会应用已启用的表达偏好 |
 | 右键 / 拖动 | 调整本次选项 / 移动星光并记住位置 |

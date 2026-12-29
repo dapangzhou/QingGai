@@ -22,6 +22,37 @@ enum AX {
     static func classes(_ e: AXUIElement) -> [String] { attr(e, "AXDOMClassList") as? [String] ?? [] }
 }
 
+// A renderer can be recreated while the host PID and macOS window stay the same.
+struct RendererRecovery {
+    private var next = 0.0
+    private var delay = 1.0
+    private(set) var waiting = false
+    mutating func check(now: Double, shell: Bool) -> Bool {
+        guard shell else { self = Self(); return false }
+        waiting = true
+        guard now >= next else { return false }
+        next = now + delay
+        delay = min(16, delay * 2)
+        return true
+    }
+}
+
+// Only the plain, empty native wrapper qualifies. Never turn a window into an editor.
+struct CodexShell {
+    private var groups = 0
+    private var plain = true
+    mutating func visit(_ role: String) {
+        switch role {
+        case "AXGroup": groups += 1
+        case "AXWindow", "AXButton": break
+        default: plain = false
+        }
+    }
+    func matches(complete: Bool, bounds: CGRect) -> Bool {
+        complete && plain && (1...12).contains(groups) && bounds.width >= 420 && bounds.height >= 300
+    }
+}
+
 struct Composer {
     let pid: pid_t
     let window: AXUIElement
@@ -36,6 +67,10 @@ struct Composer {
         return a
     }
     static var preparedPID: pid_t = -1
+    static func prepare(_ root: AXUIElement) {
+        // Some hosts ignore the first request before the web view has loaded.
+        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
     static func active() -> Composer? {
         guard let host = app, ChatAccess.allowed() else { return nil }
         let pid = host.processIdentifier, root = AXUIElementCreateApplication(pid)
@@ -43,7 +78,7 @@ struct Composer {
         if preparedPID != pid {
             preparedPID = pid
             if host.bundleIdentifier == "com.openai.codex" {
-                AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+                prepare(root)
             }
         }
         guard let w = AX.element(root, "AXFocusedWindow"), let f = AX.element(root, "AXFocusedUIElement"),
@@ -219,8 +254,74 @@ enum ChatAccess {
     private var cached: Composer?
     private var lastWindow: AXUIElement?
     private var nextScan = 0.0
-    func remember(_ c: Composer) { cached = c; lastWindow = c.window }
-    func clear() { cached = nil; lastWindow = nil; nextScan = 0 }
+    private var recovery = RendererRecovery()
+    private(set) var waitingWindow: CGRect?
+    private var observer: AXObserver?
+    // Some Codex builds reject AXManualAccessibility. Subscribe to focus changes
+    // while the native shell is empty so the host can resume its accessibility tree.
+    private func watch(_ root: AXUIElement, pid: pid_t) {
+        guard observer == nil else { return }
+        var created: AXObserver?
+        let callback: AXObserverCallback = { _, _, _, context in
+            guard let context else { return }
+            MainActor.assumeIsolated {
+                let scanner = Unmanaged<PassiveComposer>.fromOpaque(context).takeUnretainedValue()
+                scanner.nextScan = 0
+            }
+        }
+        guard AXObserverCreate(pid, callback, &created) == .success, let created,
+              AXObserverAddNotification(created, root, kAXFocusedUIElementChangedNotification as CFString,
+                  Unmanaged.passUnretained(self).toOpaque()) == .success else { return }
+        observer = created
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
+    }
+    private func stopWatching() {
+        if let observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+            self.observer = nil
+        }
+    }
+    deinit {
+        if let observer {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+        }
+    }
+    func remember(_ c: Composer) {
+        stopWatching(); cached = c; lastWindow = c.window; waitingWindow = nil
+        recovery = RendererRecovery(); nextScan = 0
+    }
+    func clear() {
+        stopWatching(); cached = nil; lastWindow = nil; nextScan = 0; waitingWindow = nil
+        recovery = RendererRecovery()
+    }
+    func retry() { nextScan = 0; recovery = RendererRecovery(); Composer.preparedPID = -1 }
+
+    // Read-only hit testing avoids walking an entire long thread. Only accept a real
+    // composer in this window. No coordinate clicks, draft reads or focus changes.
+    private func locate(_ root: AXUIElement, pid: pid_t, window: AXUIElement, bounds: CGRect,
+                        deadline: Double) -> Composer? {
+        for inset in [105.0, 145.0, 76.0] {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(root, Float(bounds.midX + bounds.width * 0.1),
+                    Float(bounds.maxY - inset), &hit) == .success, var node = hit else { continue }
+            for _ in 0..<5 {
+                guard ProcessInfo.processInfo.systemUptime < deadline,
+                      let role = AX.attr(node, "AXRole") as? String else { break }
+                if role == "AXTextArea" || role == "AXTextField" {
+                    if let owner = AX.element(node, "AXWindow"), CFEqual(owner, window),
+                       let c = layout(node, pid: pid, window: window, bounds: bounds, known: false) {
+                        return c
+                    }
+                    break
+                }
+                guard ["AXStaticText", "AXGroup", "AXParagraph"].contains(role),
+                      let parent = AX.element(node, "AXParent") else { break }
+                node = parent
+            }
+        }
+        return nil
+    }
     private func layout(_ field: AXUIElement, pid: pid_t, window: AXUIElement, bounds: CGRect, known: Bool)
         -> Composer?
     {
@@ -246,6 +347,7 @@ enum ChatAccess {
         return Composer(pid: pid, window: window, field: field, frame: rect, winFrame: bounds)
     }
     func visible() -> Composer? {
+        waitingWindow = nil
         guard let host = Composer.app, ChatAccess.allowed() else { clear(); return nil }
         let pid = host.processIdentifier, root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.10)
@@ -255,8 +357,8 @@ enum ChatAccess {
         else { return nil }
         if let old = lastWindow, !CFEqual(old, w) { clear() }
         lastWindow = w
-        if let f = AX.element(root, "AXFocusedUIElement"),
-            (AX.attr(f, "AXSubrole") as? String) == "AXSecureTextField"
+        let focused = AX.element(root, "AXFocusedUIElement")
+        if let f = focused, (AX.attr(f, "AXSubrole") as? String) == "AXSecureTextField"
         {
             return nil
         }
@@ -267,8 +369,20 @@ enum ChatAccess {
         }
         cached = nil
         let start = ProcessInfo.processInfo.systemUptime
-        if start < nextScan { return nil }
+        let codex = host.bundleIdentifier == "com.openai.codex"
+        let focusRole = focused.flatMap { AX.attr($0, "AXRole") as? String }
+        let neutral = focused == nil || focusRole == "AXWindow" || focusRole == "AXGroup"
+        let eligible = codex && neutral && (AX.attr(w, "AXSubrole") as? String) == "AXStandardWindow"
+            && (AX.attr(w, "AXModal") as? Bool) != true
+        if start < nextScan {
+            if eligible && recovery.waiting { waitingWindow = bounds }
+            return nil
+        }
         nextScan = start + 1.4
+        if codex, let c = locate(root, pid: pid, window: w, bounds: bounds, deadline: start + 0.025) {
+            remember(c); return c
+        }
+        var shell = CodexShell(), complete = true
         var queue: [AXUIElement] = [w]
         let skip: Set<String> = [
             "AXButton", "AXMenu", "AXMenuItem", "AXImage", "AXStaticText", "AXHeading", "AXToolbar",
@@ -276,16 +390,15 @@ enum ChatAccess {
         ]
         let keys = ["AXRole", "AXDOMClassList", "AXChildren"] as CFArray
         for _ in 0..<170 {
-            guard let item = queue.popLast(), ProcessInfo.processInfo.systemUptime - start < 0.095 else {
-                break
-            }
+            guard ProcessInfo.processInfo.systemUptime - start < 0.095, let item = queue.popLast() else { break }
             var result: CFArray?
             guard
                 AXUIElementCopyMultipleAttributeValues(
                     item, keys, AXCopyMultipleAttributeOptions(rawValue: 0), &result) == .success,
-                let values = result as? [Any], values.count == 3, let role = values[0] as? String,
-                !skip.contains(role)
-            else { continue }
+                let values = result as? [Any], values.count == 3, let role = values[0] as? String
+            else { complete = false; continue }
+            shell.visit(role)
+            if skip.contains(role) { continue }
             if role == "AXTextArea" || role == "AXTextField" {
                 if let c = layout(item, pid: pid, window: w, bounds: bounds, known: false) {
                     remember(c); return c
@@ -298,10 +411,20 @@ enum ChatAccess {
                     || $0.contains("assistant-message") || $0.contains("popover") || $0 == "hidden"
                     || $0 == "invisible"
             }) {
-                continue
+                complete = false; continue
             }
-            if let children = values[2] as? [AXUIElement] { queue.append(contentsOf: children.suffix(30)) }
+            if let children = values[2] as? [AXUIElement] {
+                if children.count > 30 { complete = false }
+                queue.append(contentsOf: children.suffix(30))
+            }
         }
+        let empty = eligible && shell.matches(complete: complete && queue.isEmpty, bounds: bounds)
+        if recovery.check(now: start, shell: empty) {
+            watch(root, pid: pid)
+            Composer.prepare(root)
+        }
+        if !empty { stopWatching() }
+        if empty { waitingWindow = bounds; nextScan = start + 0.65 }
         return nil
     }
 }

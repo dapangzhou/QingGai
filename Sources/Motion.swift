@@ -58,7 +58,7 @@ struct HUD: Equatable {
     var hiddenMode = false
     var preview = false
     var fallback: Phase = .idle
-    var browsing = false, empty = false
+    var browsing = false, empty = false, waiting = false
     var verified: Double = 0
     var useFocus: Bool { browsing || empty }
     func phaseAt(_ now: Double) -> Phase {
