@@ -17,7 +17,10 @@ if [[ "${QINGGAI_CANDIDATE:-0}" == 1 ]]; then
     identifier="$identifier.candidate"
     plutil -replace CFBundleIdentifier -string "$identifier" "$p/Info.plist"
     plutil -replace CFBundleDisplayName -string "轻改 4 候选" "$p/Info.plist"
-    plutil -remove NSServices "$p/Info.plist"
+    plutil -replace CFBundleName -string "轻改 4 候选" "$p/Info.plist"
+    for index in 0 1; do
+        plutil -replace "NSServices.$index.NSPortName" -string "轻改 4 候选" "$p/Info.plist"
+    done
 fi
 plutil -lint "$p/Info.plist"
 swift Icon.swift "$tmp/Icon.iconset"

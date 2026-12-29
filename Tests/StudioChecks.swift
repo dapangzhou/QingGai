@@ -13,9 +13,13 @@ import CryptoKit
         let path = URL(fileURLWithPath: CommandLine.arguments[1])
         for (key, page) in [
             ("studio", 0), ("compare", 0), ("summary", 0), ("questions", 1), ("memory", 2), ("history", 3),
-            ("bench", 5), ("clarify", 0),
+            ("bench", 5), ("selection", 0), ("clarify", 0),
         ] {
             m.reset(sample, result: output, tab: page)
+            precondition(m.link == nil)
+            if key == "selection" {
+                m.link = SelectionLink(pid: 5, bundle: "com.openai.codex", source: sample)
+            }
             m.display = key == "compare" ? 1 : key == "summary" ? 2 : 0
             if key == "clarify" { m.reset("帮我选购一台电脑"); m.prepare(); precondition(m.quick.count == 2) }
             let host = NSHostingView(rootView: StudioView(owner))

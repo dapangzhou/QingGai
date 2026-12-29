@@ -26,10 +26,9 @@ struct HeldResult {
 }
 @MainActor extension QingGai {
     var health: [(String, String)] {
-        [
-            ("版本", Self.candidate ? "4.0.0 · 候选" : "4.0.0"),
-            ("ChatGPT 授权", ChatAccess.allowed(host: "com.openai.chat") ? "可用" : "未确认"),
-            ("Codex 授权", ChatAccess.allowed(host: "com.openai.codex") ? "可用" : "未确认"), ("输入框", lastFocus),
+        let hosts = ChatAccess.installed.map { (ChatAccess.name($0) + " 控制权限", ChatAccess.allowed(host: $0) ? "可用" : "未确认") }
+        return [("版本", Self.candidate ? "4.0.0 · 候选" : "4.0.0")] + hosts + [
+            ("输入框", lastFocus),
             ("上次目标检查", standalone ? "独立模式不回填" : lastDestination),
             ("上文", contextState), ("模型设置", services.list.current == nil ? "未启用" : "已选择配置"),
             ("上一次动作", lastEvent), ("重连次数", String(reconnects)),
@@ -48,7 +47,7 @@ struct HeldResult {
     }
     func openStudio(
         _ page: Int, seed: String? = nil, doc: String? = nil, result: String = "", note: String = "",
-        context: History = .empty("独立工作台"), speed: Speed? = nil
+        context: History = .empty("独立工作台"), speed: Speed? = nil, link: SelectionLink? = nil
     ) {
         if studio.working && seed != nil { message("请先完成工作台中的任务"); return }
         deck.close(animated: false)
@@ -61,6 +60,8 @@ struct HeldResult {
                 guard ask.runModal().rawValue == 1001 else { return }
             }
             studio.reset(seed, result: result, tab: page); studio.sourceDocument = doc
+            studio.link = link
+            if let link { studio.target = link.bundle == "com.openai.chat" ? "ChatGPT" : "通用" }
             if let book = studio.library.match(doc) {
                 studio.library.selected = book.id;
                 studio.mode = PrivacyLevel.resolve(.current, project: book.privacy)

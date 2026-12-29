@@ -21,9 +21,9 @@ import ServiceManagement
                 Vault.service.hasSuffix(".candidate.go"), SafeFile.domain.hasSuffix(".candidate")
             else { print("FAIL candidate smoke"); exit(1) }
             print("PASS 候选版启动、独立窗口、编辑菜单、钥匙串与存储标识隔离、未启用快捷键和监听")
-            for host in ["com.openai.chat", "com.openai.codex"] {
+            for host in ChatAccess.installed {
                 let running = !NSRunningApplication.runningApplications(withBundleIdentifier: host).isEmpty
-                print(host, "running", running, "authorized", ChatAccess.allowed(host: host))
+                print(ChatAccess.name(host), host, "running", running, "authorized", ChatAccess.allowed(host: host))
             }
             if CommandLine.arguments.contains("--observe-idle") {
                 withExtendedLifetime(delegate) {
@@ -102,6 +102,8 @@ import ServiceManagement
     var browsing = false
     lazy var studio = StudioModel()
     var studioWindow: NSWindow?
+    var returnClipboard: ClipboardSnapshot?
+    var returnExpiry: Task<Void, Never>?
     var cached = LocalCache()
     var background: HeldResult?
     var modalActive = false, detached = false, standalone = false
@@ -169,21 +171,23 @@ import ServiceManagement
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = NSMenu(title: "轻改")
         main.addItem(withTitle: "", action: nil, keyEquivalent: "").submenu = edit
         NSApp.mainMenu = main
+        if !CommandLine.arguments.contains("--check-candidate") {
+            NSApp.servicesProvider = self
+            NSUpdateDynamicServices()
+        }
         if Self.candidate {
             let active = NSRunningApplication.runningApplications(
                 withBundleIdentifier: "local.qinggai.chatprompt"
             ).contains { !$0.isTerminated }
             standalone = !CommandLine.arguments.contains("--integration") || active
             if standalone {
-                lastFocus = "独立工作台 · 不连接聊天"
+                lastFocus = "独立工作台 · 可通过服务导入选区"
                 status.button?.toolTip = "轻改 4.0 候选 · 独立工作台"
-                studio.notice = "独立试用 · 不连接聊天窗口。首次使用请在轻改设置中配置模型服务。"
+                studio.notice = "在聊天中选中文字，点「服务 → 轻改 4 · 打开选区」。也可以直接在这里输入草稿。"
                 openMain()
                 return
             }
         }
-        NSApp.servicesProvider = self
-        NSUpdateDynamicServices()
         ui.didPlace = { [weak self] in self?.placements += 1 }
         ui.badge.toolsChanged = { [weak self] open in
             guard let self else { return }; self.hot.escape(open || self.deck.open)
@@ -282,6 +286,7 @@ import ServiceManagement
         tick()
     }
     func applicationWillTerminate(_ notification: Notification) {
+        restoreReturnClipboard()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         hot.set(false); running?.cancel(); timer?.invalidate(); lastEvent = "quit"; diagnose(false)
     }
@@ -369,7 +374,7 @@ import ServiceManagement
             }
             diagnose(false); return
         }
-        lastFocus = "已连接 · " + (host == "com.openai.codex" ? "Codex" : "ChatGPT")
+        lastFocus = "已连接 · " + ChatAccess.name(host)
         if UserDefaults.standard.bool(forKey: "v4.analyze"), !writing, running == nil,
             Date().timeIntervalSince(analyzedAt) > 0.7
         {
@@ -513,7 +518,7 @@ import ServiceManagement
                 requested.speed = prior.speed; requested.style = prior.style; requested.choose(.none)
             }
             let stamp = ThreadStamp(c)
-            lastDestination = initialSelection == nil ? "无法核对选区，只可复制" : stamp.status
+            lastDestination = stamp.target + " · " + (initialSelection == nil ? "无法核对选区，只可复制" : stamp.status)
             let book = studio.library.match(stamp.document)
             let policy = PrivacyPolicy(requestedMode ?? .current, project: book?.privacy)
             let forceIsolation = policy.isolated
@@ -632,10 +637,7 @@ import ServiceManagement
                         self.cancel("unchanged"); self.message(local.decision + " · 无需改写"); return
                     }
                     let choice = UserDefaults.standard.string(forKey: "v4.target") ?? "自动"
-                    let target =
-                        choice == "自动"
-                        ? (Composer.app?.bundleIdentifier == "com.openai.codex" ? "Codex" : "ChatGPT")
-                        : choice
+                    let target = choice == "自动" ? stamp.target : choice
                     var packet = try Delivery(
                         draft, history: history, speed: speed, style: style, service: service, mode: level,
                         target: target, extra: extra,
@@ -1020,11 +1022,23 @@ import ServiceManagement
     @objc func optimizeSelection(
         _ pb: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>
     ) {
-        // Services cannot prove the destination at return time. Never overwrite the selection.
-        guard !standalone, !paused, Composer.app != nil, let raw = pb.string(forType: .string) else {
-            error.pointee = "请在 ChatGPT 或 Codex 中选择文字"
+        guard !paused, !writing, !serviceActive, !modalActive, !comparing, running == nil, !studio.working,
+            let host = serviceHost(userData),
+            let raw = pb.string(forType: .string), raw.utf16.count <= 16000,
+            (try? TextPolicy.validate(raw)) != nil
+        else {
+            error.pointee = "请在 ChatGPT 或 Codex 中选择非敏感的纯文本，并等待当前任务结束"
             return
         }
-        openStudio(0, seed: raw)
+        let link = SelectionLink(pid: host.processIdentifier, bundle: host.bundleIdentifier ?? "", source: raw)
+        // Finish the service request before a draft replacement dialog can block it.
+        serviceActive = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            defer { self.serviceActive = false }
+            guard !self.paused, !self.writing, self.running == nil, !self.modalActive else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            self.openStudio(0, seed: raw, note: "已导入选区。可手动编辑或优化，再复制并返回。", link: link)
+        }
     }
 }

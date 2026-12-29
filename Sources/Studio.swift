@@ -42,6 +42,7 @@ struct GlassSurface: ViewModifier {
     var cache = LocalCache()
     var scope = UUID()
     var library = LibraryStore()
+    @Published var link: SelectionLink?
     var sourceDocument: String?
     var pending: Delivery?
     var original = ""
@@ -60,7 +61,7 @@ struct GlassSurface: ViewModifier {
     func reset(_ raw: String = "", result: String = "", tab: Int = 0, history: History = .empty("独立工作台")) {
         job?.cancel(); job = nil; working = false; scope = UUID(); cache.item = nil
         draft = raw; original = raw; text = result; base = raw; page = tab; step = 0; direction = ""; log = []
-        answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil;
+        answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil; link = nil
         pending = nil
         viewPreview = false; previewText = ""; mode = .current; library.selected = nil;
         library.suggestion = ""; display = 0
@@ -407,6 +408,18 @@ struct StudioView: View {
     }
     @ViewBuilder var editor: some View {
         input
+        if let link = m.link {
+            HStack {
+                Text("核对窗口和选区，60 秒内按 ⌘V。").font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("复制草稿并返回") { owner.copyAndReturn(m.draft) }
+                    .disabled(m.working || m.draft == link.source || m.draft.isEmpty)
+                if !m.text.isEmpty {
+                    Button("复制改写并返回") { owner.copyAndReturn(m.text) }
+                        .disabled(m.working || m.text == link.source)
+                }
+            }
+        }
         if !m.partial.isEmpty {
             Text("生成中 · 尚未校验").font(.caption); Text(m.partial).foregroundStyle(.secondary)
         }

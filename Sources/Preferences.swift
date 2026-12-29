@@ -142,7 +142,7 @@ private struct LocalEditor: View {
             }
             if owner.standalone {
                 Section("独立试用") {
-                    hint("此窗口不会连接聊天应用或启用全局快捷键。可在外观与动画里试用星光按钮。")
+                    hint("独立工作台不监听输入框，也不启用全局快捷键。")
                 }
             } else {
                 Section("启动与显示") {
@@ -155,13 +155,17 @@ private struct LocalEditor: View {
                                 if v != (SMAppService.mainApp.status == .enabled) { owner.toggleLogin() }
                                 login = SMAppService.mainApp.status == .enabled
                             }))
-                    ForEach(["com.openai.chat", "com.openai.codex"], id: \.self) { host in
-                        LabeledContent(host == "com.openai.chat" ? "ChatGPT 控制权限" : "Codex 控制权限") {
-                            if ChatAccess.allowed(host: host) {
-                                Label("已允许", systemImage: "checkmark.circle").foregroundStyle(.green)
-                            } else {
-                                Button("请求权限") { _ = ChatAccess.allowed(prompt: true, host: host) }
-                            }
+                }
+            }
+            Section("聊天联动") {
+                hint("在聊天输入框选中文字，通过「服务 → 轻改 4 · 打开选区」导入。此操作无需控制权限。")
+                hint("控制权限仅供星光集成模式使用。授权后，独立工作台仍不会监听输入框。")
+                ForEach(ChatAccess.installed, id: \.self) { host in
+                    LabeledContent(ChatAccess.name(host) + " 控制权限") {
+                        if ChatAccess.allowed(host: host) {
+                            Label("已允许", systemImage: "checkmark.circle").foregroundStyle(.green)
+                        } else {
+                            Button("请求权限") { _ = ChatAccess.allowed(prompt: true, host: host) }
                         }
                     }
                 }

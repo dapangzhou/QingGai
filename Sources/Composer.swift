@@ -94,7 +94,7 @@ struct Composer {
             ((AX.attr(f, "AXPlaceholderValue") as? String ?? "") + " "
             + (AX.attr(f, "AXDescription") as? String ?? "")).lowercased()
         let textHint = [
-            "随心输入", "询问任何问题", "给 chatgpt", "问问 chatgpt", "ask anything", "message chatgpt", "输入消息", "发送消息",
+            "随心输入", "询问任何问题", "询问 chatgpt", "ask chatgpt", "给 chatgpt", "问问 chatgpt", "ask anything", "message chatgpt", "输入消息", "发送消息",
             "和 codex 一起工作",
         ].contains(where: label.contains)
         var inside = false
@@ -225,10 +225,11 @@ struct Composer {
 }
 
 @MainActor final class ClipboardSnapshot {
-    private let board = NSPasteboard.general
+    private let board: NSPasteboard
     private var before = 0, ownCount = -1
     private var saved: [[NSPasteboard.PasteboardType: Data]] = []
-    init() throws {
+    init(board: NSPasteboard = .general) throws {
+        self.board = board
         before = board.changeCount
         var size = 0
         for item in board.pasteboardItems ?? [] {
@@ -264,6 +265,14 @@ struct Composer {
 }
 
 enum ChatAccess {
+    static var installed: [String] {
+        Composer.hosts.sorted().filter { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil }
+    }
+    // The current ChatGPT desktop app also hosts Codex under the same bundle ID.
+    static func name(_ host: String) -> String {
+        host == "com.openai.chat" ? "ChatGPT（经典版）" : "ChatGPT / Codex"
+    }
+
     static func allowed(prompt: Bool = false, host: String? = nil) -> Bool {
         var options: [String: Any] = ["AXTrustedCheckOptionPrompt": prompt]
         if #available(macOS 27.3, *) {

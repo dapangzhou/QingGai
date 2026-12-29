@@ -1,8 +1,8 @@
-import Foundation
+import AppKit
 
-// Synthetic AX metadata only. No apps, clipboard, user defaults or network.
+// Synthetic AX metadata and a private pasteboard. No general clipboard or network.
 @main enum DestinationChecks {
-    static func main() {
+    @MainActor static func main() throws {
         var count = 0
         func check(_ condition: Bool, _ label: String) {
             precondition(condition, label)
@@ -53,6 +53,43 @@ import Foundation
         check(snapshot(0, 1, nil) == nil && snapshot(0, 1, "乙") == nil, "invalid text")
         check(snapshot(Int.max, 1, "") == nil && snapshot(1, Int.max, "") == nil, "overflow")
         check(SelectionGuard(range: nil, text: "", raw: draft) == nil, "missing range")
-        print("PASS 会话地址与选区", count)
+        check(ChatMode.parse("切换模式，当前模式：ChatGPT") == .chat, "chat mode")
+        check(ChatMode.parse("切换模式，当前模式：Codex") == .codex, "codex mode")
+        check(ChatMode.parse("Switch mode, current mode: ChatGPT") == .chat, "English")
+        for unknown in ["Codex", "询问 ChatGPT", "切换模式，当前模式：Codex Pro", "选择模型", ""] {
+            check(ChatMode.parse(unknown) == nil, "unknown mode")
+        }
+        let link = SelectionLink(pid: 8, bundle: codex, source: "原稿", now: 100)
+        func permitted(_ output: String, pid: pid_t = 8, app: String = "com.openai.codex", now: Double = 101)
+            -> Bool
+        {
+            (try? link.validate(output, pid: pid, bundle: app, at: now)) != nil
+        }
+        check(permitted("甲🌙\n乙", now: 699), "edited")
+        check(!permitted("原稿") && !permitted("  "), "empty or unchanged")
+        check(!permitted("新稿", pid: 9) && !permitted("新稿", app: chat), "wrong host")
+        check(!permitted("新稿", now: 700) && !permitted("新稿", now: 99), "clock")
+        check(!permitted(String(repeating: "🌙", count: 8001)), "length")
+        check(!permitted("图片\u{fffc}"), "embedded content")
+
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("原有剪贴板", forType: .string)
+        let copy = try ClipboardSnapshot(board: board)
+        try copy.place("新稿🌙")
+        check(board.string(forType: .string) == "新稿🌙", "temporary copy")
+        copy.restore()
+        check(board.string(forType: .string) == "原有剪贴板", "restored")
+        let second = try ClipboardSnapshot(board: board)
+        try second.place("另一版")
+        board.clearContents()
+        board.setString("新复制的内容", forType: .string)
+        second.restore()
+        check(board.string(forType: .string) == "新复制的内容", "newer copy wins")
+        let third = try ClipboardSnapshot(board: board)
+        board.clearContents()
+        check((try? third.place("冲突")) == nil, "race before copy")
+        print("PASS 会话地址与选区、模式、临时剪贴板", count)
     }
 }

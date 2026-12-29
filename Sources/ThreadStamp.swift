@@ -37,8 +37,60 @@ struct ConversationRoute: Equatable {
     }
 }
 
+// Mode affects rewrite guidance only. A mode label can never identify a chat.
+enum ChatMode: String {
+    case chat = "ChatGPT", codex = "Codex"
+
+    static func parse(_ label: String) -> ChatMode? {
+        for prefix in ["切换模式，当前模式：", "Switch mode, current mode:", "Switch mode, current mode is "] {
+            if label.hasPrefix(prefix) {
+                return ChatMode(
+                    rawValue: String(label.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces))
+            }
+        }
+        return nil
+    }
+
+    static func detect(_ c: Composer) -> ChatMode? {
+        guard let host = NSRunningApplication(processIdentifier: c.pid)?.bundleIdentifier else { return nil }
+        if host == "com.openai.chat" { return .chat }
+        guard host == "com.openai.codex" else { return nil }
+        var node = AX.element(c.field, "AXParent")
+        for _ in 0..<20 {
+            guard let current = node, !CFEqual(current, c.window) else { break }
+            if AX.attr(current, "AXRole") as? String == "AXWebArea" {
+                return switchMode(in: current)
+            }
+            node = AX.element(current, "AXParent")
+        }
+        return nil
+    }
+
+    private static func switchMode(in web: AXUIElement) -> ChatMode? {
+        // Only inspect the leading navigation controls. Never search message text.
+        func leading(_ e: AXUIElement, _ limit: Int) -> [AXUIElement] {
+            var values: CFArray?
+            guard
+                AXUIElementCopyAttributeValues(e, kAXChildrenAttribute as CFString, 0, limit, &values)
+                    == .success
+            else { return [] }
+            return values as? [AXUIElement] ?? []
+        }
+        for group in leading(web, 6) where AX.attr(group, "AXRole") as? String == "AXGroup" {
+            for button in leading(group, 6) where AX.attr(button, "AXRole") as? String == "AXPopUpButton" {
+                for attr in ["AXDescription", "AXTitle", "AXHelp"] {
+                    if let label = AX.attr(button, attr) as? String, let mode = parse(label) { return mode }
+                }
+            }
+        }
+        return nil
+    }
+}
+
 struct ThreadStamp {
     let composer: Composer
+    private let mode: ChatMode?
+    var target: String { mode?.rawValue ?? "通用" }
     private let container: AXUIElement?
     private let route: ConversationRoute
     var document: String? { container == nil ? nil : route.key }
@@ -49,6 +101,7 @@ struct ThreadStamp {
     }
     init(_ c: Composer) {
         composer = c
+        mode = ChatMode.detect(c)
         container = Transcript.container(c.field)
         route = Self.route(c, from: container)
     }
@@ -83,6 +136,6 @@ struct ThreadStamp {
         case let (before?, after?) where CFEqual(before, after): break
         default: return false
         }
-        return route == Self.route(c, from: current)
+        return route == Self.route(c, from: current) && mode == ChatMode.detect(c)
     }
 }
