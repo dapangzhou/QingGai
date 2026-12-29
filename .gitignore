@@ -76,3 +76,4 @@ auth.json
 build/
 DerivedData/
 xcuserdata/
+!/docs/v4/
