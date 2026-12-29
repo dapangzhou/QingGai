@@ -174,38 +174,50 @@ struct Composer {
         guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
         let mode = UserDefaults.standard.integer(forKey: "v4.write")
         guard mode != 3, validate() else { throw Problem("仅预览或目标未经验证") }
-        var direct = DarwinBoolean(false)
-        if mode != 1, AXUIElementIsAttributeSettable(field, "AXValue" as CFString, &direct) == .success,
-            direct.boolValue,
-            (AX.attr(field, "AXRole") as? String) == "AXTextArea", AX.classes(field).isEmpty
-        {
-            guard current(raw), validate(), selectionUnchanged() else { throw Problem("目标已变化") }
-            let rc = AXUIElementSetAttributeValue(field, "AXValue" as CFString, text as CFString)
-            if rc == .success {
-                try await Task.sleep(nanoseconds: 320_000_000)
-                guard current(text), validate() else { throw Problem("无法核对直接写入，请检查输入框") }
-                return text
+        // Replacing the selected text on a web editor preserves its native edit path.
+        // Never set AXValue on a rich editor or change a partial selection to try it.
+        func fullySelected() -> Bool {
+            guard let range = selectedRange, range.location == 0, range.length == raw.utf16.count,
+                let value = selection else { return false }
+            return value.utf16.elementsEqual(raw.utf16)
+        }
+        if mode != 1, AX.attr(field, "AXRole") as? String == "AXTextArea" {
+            let attr = fullySelected() ? "AXSelectedText" : (AX.classes(field).isEmpty ? "AXValue" : nil)
+            var direct = DarwinBoolean(false)
+            if let attr, AXUIElementIsAttributeSettable(field, attr as CFString, &direct) == .success,
+                direct.boolValue {
+                guard current(raw), validate(), selectionUnchanged(), attr != "AXSelectedText" || fullySelected()
+                else { throw Problem("目标已变化") }
+                let rc = AXUIElementSetAttributeValue(field, attr as CFString, text as CFString)
+                if rc == .success {
+                    try await Task.sleep(nanoseconds: 320_000_000)
+                    guard current(text), validate() else { throw Problem("无法核对直接写入，请检查输入框") }
+                    return text
+                }
+                guard rc == .attributeUnsupported || rc == .notImplemented else {
+                    throw Problem("未确认直接写入，已停止，请检查输入框")
+                }
             }
         }
         guard mode != 2 else { throw Problem("隐私优先，未借用剪贴板，请手动复制") }
         let backup = try ClipboardSnapshot()
         guard validate(), current(raw), selectionUnchanged() else { throw Problem("回填目标已改变") }
-        try command(0)
+        if !fullySelected() { try command(0) }
         var selected = false
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 25_000_000)
             guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
-            if let s = selection, !TextPolicy.plain(s).isEmpty, s.utf16.elementsEqual(raw.utf16) {
+            if fullySelected() {
                 selected = true; break
             }
         }
-        guard selected, let s = selection, s.utf16.elementsEqual(raw.utf16), current(raw), validate() else {
+        guard selected, current(raw), validate(), fullySelected() else {
             throw Problem("无法核对选区，请手动粘贴")
         }
         try Task.checkCancellation()
         try backup.place(text)
         defer { backup.restore() }
-        guard validate(), !embedded, current(raw), let s = selection, s.utf16.elementsEqual(raw.utf16), backup.stillOurs else {
+        guard validate(), !embedded, current(raw), fullySelected(), backup.stillOurs else {
             throw Problem("编辑状态已变，已停止回填")
         }
         try command(9)

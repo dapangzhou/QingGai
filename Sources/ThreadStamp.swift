@@ -21,6 +21,13 @@ struct ConversationRoute: Equatable {
         key = unifiedChat ? host + "/" + id : id
     }
 
+    // If transcript classes change, only an explicit composer inside an identified
+    // web document can substitute. A window title or window document alone cannot.
+    func confirmed(transcript: Bool, webComposer: Bool) -> String? {
+        guard transcript || (webComposer && sources.dropFirst().contains { $0 != nil }) else { return nil }
+        return key
+    }
+
     private static func parse(_ address: String, for host: String) -> String? {
         guard let parts = URLComponents(string: address, encodingInvalidCharacters: false),
             parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil,
@@ -100,38 +107,50 @@ struct ThreadStamp {
     var target: String { mode?.rawValue ?? "通用" }
     private let container: AXUIElement?
     private let route: ConversationRoute
-    var document: String? { container == nil ? nil : route.key }
+    private let web: AXUIElement?
+    let document: String?
     var identified: Bool { document != nil }
     var status: String {
-        if container == nil { return "未找到会话容器，只可复制" }
+        if identified && container == nil { return "输入框与网页会话地址已匹配" }
+        if container == nil { return "未找到可核实的会话容器，只可复制" }
         return identified ? "会话标识已匹配" : "无法确认会话，只可复制"
     }
     init(_ c: Composer) {
         composer = c
         mode = ChatMode.detect(c)
         container = Transcript.container(c.field)
-        route = Self.route(c, from: container, mode: mode)
+        web = Self.webArea(c)
+        route = Self.route(c, web: web, mode: mode)
+        document = route.confirmed(
+            transcript: container != nil,
+            webComposer: web != nil && mode != nil && Self.isPrompt(c))
     }
-    private static func route(_ c: Composer, from container: AXUIElement?, mode: ChatMode?)
-        -> ConversationRoute
-    {
+
+    private static func isPrompt(_ c: Composer) -> Bool {
+        AX.attr(c.field, "AXRole") as? String == "AXTextArea"
+            && AX.attr(c.field, "AXDOMIdentifier") as? String == "prompt-textarea"
+    }
+
+    private static func webArea(_ c: Composer) -> AXUIElement? {
+        var node = AX.element(c.field, "AXParent")
+        for _ in 0..<20 {
+            guard let current = node, !CFEqual(current, c.window),
+                let role = AX.attr(current, "AXRole") as? String,
+                !["AXWindow", "AXSheet", "AXDialog"].contains(role)
+            else { break }
+            if role == "AXWebArea" { return current }
+            node = AX.element(current, "AXParent")
+        }
+        return nil
+    }
+
+    private static func route(_ c: Composer, web: AXUIElement?, mode: ChatMode?) -> ConversationRoute {
         func address(_ element: AXUIElement, _ name: String) -> String? {
             guard let value = AX.attr(element, name) else { return nil }
             return (value as? URL)?.absoluteString ?? (value as? String) ?? ""
         }
-        var node = container
-        var webURL: String?, webDocument: String?
-        for _ in 0..<20 {
-            guard let current = node, !CFEqual(current, c.window) else { break }
-            let role = AX.attr(current, "AXRole") as? String
-            if role == "AXWebArea" {
-                webURL = address(current, "AXURL")
-                webDocument = address(current, "AXDocument")
-                break
-            }
-            if role == "AXWindow" || role == "AXSheet" || role == "AXDialog" { break }
-            node = AX.element(current, "AXParent")
-        }
+        let webURL = web.flatMap { address($0, "AXURL") }
+        let webDocument = web.flatMap { address($0, "AXDocument") }
         return ConversationRoute(
             host: NSRunningApplication(processIdentifier: c.pid)?.bundleIdentifier ?? "",
             window: address(c.window, "AXDocument"), webURL: webURL, webDocument: webDocument, mode: mode)
@@ -145,6 +164,13 @@ struct ThreadStamp {
         case let (before?, after?) where CFEqual(before, after): break
         default: return false
         }
-        return route == Self.route(c, from: current, mode: mode) && mode == ChatMode.detect(c)
+        let currentWeb = Self.webArea(c)
+        switch (web, currentWeb) {
+        case (nil, nil): break
+        case let (before?, after?) where CFEqual(before, after): break
+        default: return false
+        }
+        if container == nil && identified && !Self.isPrompt(c) { return false }
+        return route == Self.route(c, web: currentWeb, mode: mode) && mode == ChatMode.detect(c)
     }
 }

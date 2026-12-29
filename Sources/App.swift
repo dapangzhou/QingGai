@@ -106,7 +106,9 @@ import ServiceManagement
     var returnExpiry: Task<Void, Never>?
     var cached = LocalCache()
     var background: HeldResult?
-    var modalActive = false, detached = false, standalone = false
+    var modalActive = false, detached = false
+    var standalone = false
+    var integrationWait: Timer?
     var lastFocus = "等待目标应用"
     var lastDestination = "尚未检查"
     var reconnects = 0
@@ -176,17 +178,27 @@ import ServiceManagement
             NSUpdateDynamicServices()
         }
         if Self.candidate {
-            let active = NSRunningApplication.runningApplications(
-                withBundleIdentifier: "local.qinggai.chatprompt"
-            ).contains { !$0.isTerminated }
-            standalone = !CommandLine.arguments.contains("--integration") || active
-            if standalone {
-                lastFocus = "独立工作台 · 可通过服务导入选区"
-                status.button?.toolTip = "轻改 4.0 候选 · 独立工作台"
-                studio.notice = "在聊天中选中文字，点「服务 → 轻改 4 · 打开选区」。也可以直接在这里输入草稿。"
-                openMain()
-                return
+            standalone = true
+            status.button?.toolTip = "轻改 4.0 候选 · 独立工作台"
+            lastFocus = "独立工作台 · 可通过服务导入选区"
+            studio.notice = "点星光优化并回填本页草稿。聊天联动可用「服务 → 轻改 4 · 打开选区」。"
+            if CommandLine.arguments.contains("--integration") && !CommandLine.arguments.contains("--check-candidate") {
+                toggleIntegration()
+                if !standalone { return }
             }
+            openMain()
+            return
+        }
+        startIntegration()
+    }
+    func startIntegration() {
+        guard timer == nil else { return }
+        standalone = false
+        checkedHost = ""; checkTime = .distantPast
+        if Self.candidate {
+            status.button?.toolTip = "轻改 4.0 候选 · 聊天星光"
+            lastFocus = "等待聊天输入框"
+            studio.notice = "聊天星光已启用。请在 ChatGPT 或 Codex 输入草稿。"
         }
         ui.didPlace = { [weak self] in self?.placements += 1 }
         ui.badge.toolsChanged = { [weak self] open in
@@ -286,6 +298,7 @@ import ServiceManagement
         tick()
     }
     func applicationWillTerminate(_ notification: Notification) {
+        integrationWait?.invalidate()
         restoreReturnClipboard()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         hot.set(false); running?.cancel(); timer?.invalidate(); lastEvent = "quit"; diagnose(false)
@@ -316,14 +329,8 @@ import ServiceManagement
     }
     @objc func tick() {
         if modalActive || standalone { return }
-        if Self.candidate
-            && !NSRunningApplication.runningApplications(withBundleIdentifier: "local.qinggai.chatprompt")
-                .isEmpty
-        {
-            standalone = true; timer?.invalidate(); timer = nil
-            hot.set(false); ui.hide(); deck.close(animated: false)
-            if !writing { cancel("standalone") }
-            studio.notice = "已检测到日用版，候选版切回独立工作台。"
+        if Self.candidate && dailyRunning {
+            if !writing { stopIntegration("日用版正在运行，候选版已退出聊天联动。") }
             return
         }
         if let held = background, Date().timeIntervalSince(held.created) >= 600 { background = nil }
@@ -765,7 +772,7 @@ import ServiceManagement
         _ c: Composer, raw: String, result: String, selection: SelectionGuard?, undo: Bool,
         fromHistory: Bool = false
     ) {
-        guard !writing && !paused && !serviceActive && running == nil && c.current(raw) else {
+        guard !standalone && !writing && !paused && !serviceActive && running == nil && c.current(raw) else {
             message("输入已改变，未覆盖"); return
         }
         guard let destination = undo || fromHistory ? ownerStamp : activeStamp,
@@ -784,7 +791,10 @@ import ServiceManagement
             do {
                 guard destination.matches(c) else { throw Problem("会话已变化，未覆盖") }
                 let now = try await c.replace(
-                    raw: raw, with: result, validate: { destination.matches(c) },
+                    raw: raw, with: result, validate: {
+                        !self.paused && !self.standalone && !(Self.candidate && self.dailyRunning)
+                            && destination.matches(c)
+                    },
                     selectionUnchanged: { selection.valid(c, raw) })
                 self.owner = c; self.ownerStamp = destination; self.lastValue = now
                 if !undo {
@@ -966,6 +976,7 @@ import ServiceManagement
         row("打开工作台…", #selector(openMain))
         row("深度访谈…", #selector(interview))
         if background != nil { row("查看暂存结果…", #selector(showHeld)) }
+        if Self.candidate { row(integrationTitle, #selector(toggleIntegration)) }
         row("健康检查…", #selector(diagnostics))
         row("轻改设置…", #selector(settings))
         if standalone {

@@ -45,6 +45,9 @@ struct GlassSurface: ViewModifier {
     @Published var link: SelectionLink?
     var sourceDocument: String?
     var pending: Delivery?
+    @Published var integrationNotice = ""
+    @Published var starUndo: DraftUndo?
+    var starPreview = false
     var original = ""
     var questions: [Question] { Question.ask(draft, deep: true, answers: answers) }
     var policy: PrivacyPolicy { PrivacyPolicy(mode, project: library.book?.privacy, onlyDraft: link != nil) }
@@ -62,7 +65,7 @@ struct GlassSurface: ViewModifier {
         job?.cancel(); job = nil; working = false; scope = UUID(); cache.item = nil
         draft = raw; original = raw; text = result; base = raw; page = tab; step = 0; direction = ""; log = []
         answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil; link = nil
-        pending = nil
+        pending = nil; starUndo = nil; starPreview = false
         viewPreview = false; previewText = ""; mode = .current; library.selected = nil;
         library.suggestion = ""; display = 0
     }
@@ -87,7 +90,7 @@ struct GlassSurface: ViewModifier {
         prepare(force: true, skip: true)
     }
     func prepare(
-        force: Bool = false, preview: Bool = false, skip: Bool = false, override: ModelService? = nil
+        force: Bool = false, preview: Bool = false, skip: Bool = false, override: ModelService? = nil, star: ((Delivery) -> Void)? = nil
     ) {
         guard !working else { return }
         do {
@@ -109,13 +112,13 @@ struct GlassSurface: ViewModifier {
                 extra: library.details(library.book, mode),
                 terms: library.book?.terms.components(separatedBy: .newlines) ?? [], forced: override != nil,
                 projectPrivacy: library.book?.privacy, onlyDraft: link != nil)
-            if preview || link != nil || h.count > 0 || UserDefaults.standard.bool(forKey: "v4.preview")
+            if preview || (link != nil && star == nil) || h.count > 0 || UserDefaults.standard.bool(forKey: "v4.preview")
                 || delivery.needsReviewConfirm || policy.enhanced || override != nil
                 || !delivery.guide.supplement.isEmpty || !Disclosure.allowed(delivery)
             {
-                pending = delivery; previewText = try delivery.preview(); viewPreview = true; return
+                previewText = try delivery.preview(); pending = delivery; starPreview = star != nil; viewPreview = true; return
             }
-            run(delivery, force: force)
+            if let star { star(delivery) } else { run(delivery, force: force) }
         } catch { notice = error.localizedDescription }
     }
     func run(_ packet: Delivery, force: Bool = true, completion: ((EditOutcome) -> Void)? = nil) {
@@ -185,6 +188,7 @@ struct PayloadSheet: View {
     let text: String
     let dismiss: () -> Void, accept: () -> Void
     var returnAction: (() -> Void)? = nil
+    var localStar = false
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("核对发送内容").font(.title2.bold())
@@ -202,7 +206,7 @@ struct PayloadSheet: View {
                     Button("仅优化", action: accept)
                     Button("优化并返回", action: returnAction).buttonStyle(.borderedProminent)
                 } else {
-                    Button("确认并优化", action: accept).buttonStyle(.borderedProminent)
+                    Button(localStar ? "确认优化并回填工作台" : "确认并优化", action: accept).buttonStyle(.borderedProminent)
                 }
             }
         }.padding(22).frame(width: 610, height: 480)
@@ -282,6 +286,10 @@ struct StudioView: View {
                         ).disabled(m.working)
                     }
                     Spacer()
+                    if QingGai.candidate {
+                        Button(owner.integrationTitle) { owner.toggleIntegration() }
+                            .disabled(m.working)
+                    }
                     Button("轻改设置…") { owner.settings() }.buttonStyle(.link)
                 }.padding(16).frame(width: 166).background(.thinMaterial)
                 Divider()
@@ -321,6 +329,9 @@ struct StudioView: View {
                         default: editor
                         }
                     }.padding(3).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !m.integrationNotice.isEmpty {
+                    Text(m.integrationNotice).font(.callout).foregroundStyle(.secondary)
                 }
                 if !m.notice.isEmpty {
                     Text(m.notice).foregroundStyle(.secondary).font(.callout).textSelection(.enabled)
@@ -364,8 +375,13 @@ struct StudioView: View {
                 text: m.previewText,
                 dismiss: {
                     m.viewPreview = false; m.pending = nil; m.previewText = ""
-                }, accept: { if let p = m.pending { m.run(p) } },
-                returnAction: owner.canOfferReturn ? { if let p = m.pending { owner.optimizeAndReturn(p) } } : nil)
+                }, accept: {
+                    guard let p = m.pending else { return }
+                    if m.starPreview && m.link == nil { owner.runStar(p) } else { m.run(p) }
+                }, returnAction: owner.canOfferReturn ? {
+                    guard let p = m.pending else { return }
+                    if m.starPreview { owner.runStar(p) } else { owner.optimizeAndReturn(p) }
+                } : nil, localStar: m.starPreview && m.link == nil)
         }
         .onChange(of: m.viewPreview) { _, open in if !open { m.pending = nil; m.previewText = "" } }
         .onChange(of: library.selected, initial: true) { _, _ in loadProject() }
@@ -380,7 +396,17 @@ struct StudioView: View {
     var input: some View {
         VStack(alignment: .leading) {
             HStack {
-                Text("你的想法").font(.headline); Spacer(); Text("\(m.draft.count) 字").foregroundStyle(.secondary)
+                Text("你的想法").font(.headline)
+                Text("\(m.draft.count) 字").foregroundStyle(.secondary)
+                Spacer()
+                if m.starUndo != nil {
+                    Button("撤销回填") { m.undoStar() }
+                }
+                if m.page == 0 {
+                    Text(m.link != nil && owner.canOfferReturn ? "一键优化并返回" : "一键优化")
+                        .font(.callout).foregroundStyle(.secondary)
+                    EditorStar(working: m.working) { owner.editorStar() }.frame(width: 52, height: 48)
+                }
             }
             TextEditor(text: $m.draft).disabled(m.working).font(.system(size: 14)).scrollContentBackground(.hidden)
                 .overlay(alignment: .topLeading) {
@@ -392,6 +418,7 @@ struct StudioView: View {
                     Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12)
                 )
                 .onChange(of: m.draft) { _, _ in
+                    if m.starUndo?.matches(m.scope, draft: m.draft) == false { m.starUndo = nil }
                     m.step = 0; m.answers = [:]; m.quick = []
                     if m.text.isEmpty { m.original = m.draft }
                 }

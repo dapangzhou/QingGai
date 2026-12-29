@@ -51,7 +51,7 @@ struct SelectionReturn {
             && [0, 1].contains(preferences.integer(forKey: "v4.write"))
     }
 
-    func optimizeAndReturn(_ packet: Delivery) {
+    func optimizeAndReturn(_ packet: Delivery, beforeReturn: ((EditOutcome) -> Void)? = nil) {
         guard canOfferReturn, packet.privacy.isolated, packet.history.count == 0 else {
             studio.notice = "返回设置已变化，请重新预览"
             studio.viewPreview = false; studio.pending = nil; studio.previewText = ""
@@ -83,6 +83,7 @@ struct SelectionReturn {
                 self.studio.notice += " · 未自动复制，请在工作台核对"
                 return
             }
+            beforeReturn?(result)
             self.copyAndReturn(result.text)
         }
     }

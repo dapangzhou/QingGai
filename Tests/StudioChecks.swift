@@ -55,6 +55,25 @@ import CryptoKit
         m.reset(sample)
         precondition(m.pending == nil && m.link == nil && !m.viewPreview)
         print("PASS 选区强制隔离及重置")
+        let id = m.scope
+        func fill(_ output: String, warning: Bool = false, focused: Bool = true, review: Bool = false,
+                  preview: Bool = false) -> Bool {
+            m.fillDraft(EditOutcome(text: output, warnings: warning ? ["核对"] : [], decision: "测试"),
+                original: sample, id: id, focused: focused, review: review, preview: preview)
+        }
+        precondition(!fill(sample) && !fill(output, warning: true) && !fill(output, focused: false))
+        precondition(!fill(output, review: true) && !fill(output, preview: true))
+        precondition(fill(output) && m.draft == output && !fill("重复点击"))
+        precondition(m.starUndo?.matches(id, draft: output, now: Date().addingTimeInterval(601)) == false)
+        m.undoStar()
+        precondition(m.draft == sample && m.starUndo == nil)
+        precondition(fill(output))
+        m.draft = "用户后来输入的内容"
+        m.undoStar()
+        precondition(m.draft == "用户后来输入的内容")
+        m.reset(sample)
+        precondition(!fill(output) && m.starUndo == nil)
+        print("PASS 星光回填、撤销、过期、改稿、失焦、换稿与风险拦截")
         m.answers["目标"] = "手动录入"
         m.changeProject(nil)
         precondition(

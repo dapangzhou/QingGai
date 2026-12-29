@@ -48,6 +48,7 @@ final class Overlay: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     var timeline = MistTimeline(), prefs = MistOptions()
     var action: ((QuickAction) -> Void)?
+    var cancelHint = "，可按 Control Option P 取消"
     var options: (() -> Void)?
     var drag: ((CGPoint, CGPoint, Bool) -> Void)?
     var dragAborted: (() -> Void)?
@@ -532,7 +533,7 @@ final class Overlay: NSView {
         let label =
             s.waiting
             ? "正在连接 Codex 输入框，点按重试"
-            : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? "，可按 Control Option P 取消" : "")
+            : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? cancelHint : "")
         if lastAX != label { setAccessibilityLabel(label); lastAX = label }
         let r = k.diameter / 2
         hit = circ(bounds.midX, bounds.midY, r + 4)

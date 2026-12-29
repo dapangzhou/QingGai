@@ -49,6 +49,16 @@ import AppKit
         check(unified(web, .chat) != unified(thread, .codex), "same UUID different modes")
         check(unified(web, .chat) != route(web).key, "separate installations")
         check(unified(nil, .chat) == nil && unified(web, .chat, thread) == nil, "ambiguous destination")
+        check(route(nil, web).confirmed(transcript: false, webComposer: true) != nil, "exact prompt web ID")
+        check(route(web).confirmed(transcript: false, webComposer: true) == nil, "window alone")
+        check(route(nil, web).confirmed(transcript: false, webComposer: false) == nil, "unknown editor")
+        check(route(nil, nil).confirmed(transcript: true, webComposer: true) == nil, "no identity")
+        check(
+            route(web, "about:blank").confirmed(transcript: true, webComposer: true) == nil,
+            "loading document")
+        check(
+            route(web, web.replacingOccurrences(of: a, with: b)).confirmed(
+                transcript: false, webComposer: true) == nil, "switched chat")
         let draft = "甲🌙甲"
         func snapshot(_ i: Int, _ n: Int, _ value: String?) -> SelectionGuard? {
             SelectionGuard(range: NSRange(location: i, length: n), text: value, raw: draft)
