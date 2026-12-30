@@ -100,12 +100,38 @@ enum ChatMode: String {
             else { return [] }
             return values as? [AXUIElement] ?? []
         }
-        for group in leading(web, 6) where AX.attr(group, "AXRole") as? String == "AXGroup" {
+        func modeButton(_ group: AXUIElement) -> ChatMode? {
             for button in leading(group, 6) where AX.attr(button, "AXRole") as? String == "AXPopUpButton" {
                 for attr in ["AXDescription", "AXTitle", "AXHelp"] {
                     if let label = AX.attr(button, attr) as? String, let mode = parse(label) { return mode }
                 }
             }
+            return nil
+        }
+        // Chromium exposes layout groups that flattened accessibility trees omit.
+        // Follow the header only. Never walk history rows or the conversation body.
+        var remaining = 24
+        func navigation(_ node: AXUIElement, depth: Int) -> ChatMode? {
+            guard depth <= 10, remaining > 0 else { return nil }
+            remaining -= 1
+            let classes = AX.classes(node)
+            if classes.contains("sidebar-navigation") {
+                guard let foreground = leading(node, 1).first,
+                    AX.classes(foreground).contains("sidebar-foreground"),
+                    let header = leading(foreground, 1).first,
+                    AX.attr(header, "AXRole") as? String == "AXGroup"
+                else { return nil }
+                return modeButton(header)
+            }
+            guard !classes.contains("sidebar-item"), !classes.contains("thread-scroll-container"),
+                !classes.contains("group/home-composer-layout") else { return nil }
+            for child in leading(node, 3) where AX.attr(child, "AXRole") as? String == "AXGroup" {
+                if let mode = navigation(child, depth: depth + 1) { return mode }
+            }
+            return nil
+        }
+        for group in leading(web, 6) where AX.attr(group, "AXRole") as? String == "AXGroup" {
+            if let mode = modeButton(group) ?? navigation(group, depth: 1) { return mode }
         }
         return nil
     }

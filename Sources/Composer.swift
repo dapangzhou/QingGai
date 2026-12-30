@@ -172,7 +172,10 @@ struct Composer {
         return AXUIElementIsAttributeSettable(field, name as CFString, &flag) == .success && flag.boolValue
     }
     var supportsSelectionWrite: Bool {
-        AX.attr(field, "AXRole") as? String == "AXTextArea" && writable("AXSelectedText")
+        // Chromium advertises a writable AXSelectedText for ProseMirror, but
+        // reports success without committing the edit. Decide before mutating it.
+        AX.attr(field, "AXRole") as? String == "AXTextArea"
+            && !AX.classes(field).contains("ProseMirror") && writable("AXSelectedText")
     }
     var supportsValueWrite: Bool {
         AX.attr(field, "AXRole") as? String == "AXTextArea" && AX.classes(field).isEmpty

@@ -4,6 +4,7 @@ import ApplicationServices
 // A failed check cannot be undone by switching back to an identical draft.
 @MainActor final class WriteGuard {
     private(set) var valid = true
+    private var origin: Composer?
     private var observer: AXObserver?
     private var activation: NSObjectProtocol?
     private(set) var observingFocus = false
@@ -16,7 +17,9 @@ import ApplicationServices
     }
 
     // Watch only the originating chat process. Capture no keystrokes or text.
-    func watch(_ pid: pid_t) {
+    func watch(_ composer: Composer) {
+        origin = composer
+        let pid = composer.pid
         let center = NSWorkspace.shared.notificationCenter
         activation = center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
@@ -25,10 +28,17 @@ import ApplicationServices
             MainActor.assumeIsolated { if app?.processIdentifier != pid { self?.invalidate() } }
         }
         var created: AXObserver?
-        let callback: AXObserverCallback = { _, _, _, context in
+        let callback: AXObserverCallback = { _, element, event, context in
             guard let context else { return }
             MainActor.assumeIsolated {
-                Unmanaged<WriteGuard>.fromOpaque(context).takeUnretainedValue().invalidate()
+                let guardState = Unmanaged<WriteGuard>.fromOpaque(context).takeUnretainedValue()
+                // ProseMirror reannounces the focused editor when committing a paste.
+                // Never ignore a window event or a notification from a different field.
+                if event as String == kAXFocusedUIElementChangedNotification,
+                    let origin = guardState.origin, CFEqual(origin.field, element),
+                    let focused = Composer.active(), origin.identical(to: focused)
+                { return }
+                guardState.invalidate()
             }
         }
         guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }

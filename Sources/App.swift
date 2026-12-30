@@ -16,7 +16,7 @@ import ServiceManagement
             }
             let stamp = ThreadStamp(c)
             let watch = WriteGuard()
-            watch.watch(c.pid)
+            watch.watch(c)
             let focused = watch.observingFocus
             let selection = c.selectedRange != nil
             let direct = c.supportsValueWrite || (c.supportsSelectionWrite && c.writable("AXSelectedTextRange"))
@@ -695,7 +695,7 @@ import ServiceManagement
                         initialSelection == SelectionGuard(c, raw), HistoryOptions.current == global
                     else { throw Problem("输入框或上下文已变化") }
                     let fence = WriteGuard()
-                    fence.watch(c.pid)
+                    fence.watch(c)
                     self.activeWriteGuard = fence
                     guard c.current(raw), stamp.matches(c), initialSelection == SelectionGuard(c, raw)
                     else { throw Problem("输入框或选区已变化") }
@@ -819,7 +819,7 @@ import ServiceManagement
         }
         let fence = watch ?? WriteGuard()
         if undo && !destination.identified && newDraftGuard?.valid != true { return }
-        if watch == nil { fence.watch(c.pid) }
+        if watch == nil { fence.watch(c) }
         guard fence.valid, destination.identified || fence.observingFocus else {
             retain(raw, result, "聊天焦点无法持续确认，未写入"); return
         }
