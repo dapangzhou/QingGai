@@ -6,21 +6,23 @@ QingGai is a native Swift menu bar app for the ChatGPT and Codex desktop compose
 
 ![The floating toolbar in dark mode](images/toolbar.png)
 
-## Download QingGai 4.0.0
+## Download QingGai 4.0.1
 
-[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.0/QingGai-4.0.0-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.0)
+[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.1/QingGai-4.0.1-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.1)
 
-Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.0 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.1 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
 
-## New in 4.0
+## New in 4.0.1
+
+In a supported existing ChatGPT or Codex conversation, click the star once and keep the original draft focused. QingGai checks that the editor and conversation still match before inserting the rewrite. Switching away and back invalidates the pending write. Press ⌃⌥Z to undo. See the [Build 22 test results](v4/Build22.md) for coverage and limitations.
 
 Choose **打开工作台** in the menu bar for a standalone editor, guided questions and change comparison. To import a selection without accessibility access, use **ChatGPT → Services → 轻改 · 打开选区**. Verify the selection and press ⌘V when you return to the chat.
 
-In a new chat, the floating star can automatically insert a rewrite using the clipboard and restore the previous clipboard when possible. Check the result before sending. Changes to focus, selection or conversation can stop insertion. Existing conversations require a verifiable identity. The preview uses separate settings and Keychain entries. Quit it before using the stable app.
+In both new and existing chats, the floating star may temporarily use the clipboard and restore its previous contents when possible. Check the result before sending. Changes to focus, selection or conversation can stop insertion. The preview uses separate settings and Keychain entries. Quit it before using the stable app.
 
 ## If the star disappears in Codex
 
-Version 4.0.0 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If you see **正在连接 Codex 输入框**, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
+Version 4.0.1 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If you see **正在连接 Codex 输入框**, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
 
 When upgrading, quit QingGai and back up the previous app before replacing it. You can keep your existing model profiles. macOS may ask you to confirm accessibility and Keychain access again.
 

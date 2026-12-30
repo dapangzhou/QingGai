@@ -180,7 +180,7 @@ import ServiceManagement
     var lastSession: (stamp: ThreadStamp, id: UUID)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
-        status.button?.toolTip = "轻改 4.0.0 · 优化 ChatGPT 提示词"
+        status.button?.toolTip = "轻改 4.0.1 · 优化 ChatGPT 提示词"
         menu.delegate = self; status.menu = menu
         let main = NSMenu()
         let edit = NSMenu(title: "编辑")
@@ -329,7 +329,7 @@ import ServiceManagement
     }
     func diagnose(_ ready: Bool) {
         let value =
-            "version=4.0.0\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+            "version=4.0.1\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
         if value == lastState { return }; lastState = value
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/" + (Self.candidate ? "QingGaiCandidate" : "QingGai"))
@@ -1000,7 +1000,7 @@ import ServiceManagement
             let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
             x.state = checked ? .on : .off; menu.addItem(x); return x
         }
-        row("轻改 4.0.0   ·   " + Speed.current.title)
+        row("轻改 4.0.1   ·   " + Speed.current.title)
         let active = services.list.current
         let entry = row("模型服务    " + (active?.name ?? "未启用"))
         let choices = NSMenu()

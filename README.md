@@ -2,7 +2,7 @@
 
 在 Mac 版 ChatGPT 或 Codex 的聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 
-**[下载轻改 4.0.0 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v4.0.0/QingGai-4.0.0-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.0)
+**[下载轻改 4.0.1 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v4.0.1/QingGai-4.0.1-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.1)
 
 Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。该安装包使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
@@ -12,14 +12,14 @@ Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖�
   <img src="docs/images/toolbar.png" width="620" alt="鼠标悬停在紫色星光上，展开仅草稿、上文和优化工具栏">
 </p>
 
-## 4.0 有什么新变化
+## 4.0.1 有什么新变化
 
-- **在输入框里改。** 写好草稿点星光，核对通过后自动回填。用 `⌃⌥Z` 撤销。生成期间换聊天、改变选区或继续打字，检测到变化就停止写入。
+- **历史聊天也能一键回填。** 在 ChatGPT 或 Codex 写好草稿，点一次星光，留在原输入框。检查通过后，改写会自动替换原稿。用 `⌃⌥Z` 撤销。生成期间换聊天、改变选区或继续打字，检测到变化就停止写入。
 - **在工作台里想清楚。** 从菜单栏打开工作台，点右上角的星光优化当前草稿，或通过深度访谈补充条件。可以查看差异、调整版本和保存项目。
 - **从选区开始。** 选择「ChatGPT → 服务 → 轻改 · 打开选区」即可把选中文字交给工作台，无需控制权限。返回聊天窗口后请核对目标，再按 `⌘V`。
 - **自己决定发给谁。** 可预览请求、选择本机服务或配置复核模型。云端优化按所选平台计量，草稿、选用的上文和偏好可能发送给该平台。轻改不会替你发送聊天消息。
 
-[双模式实测](docs/v4/Build20.md)覆盖统一客户端的新聊天。历史会话必须能核实目标。无法核验或改写有风险时，请在工作台核对。ProseMirror 输入框的自动回填会临时使用剪贴板。
+实测记录涵盖统一客户端的[历史聊天与同稿切换](docs/v4/Build22.md)和[新聊天](docs/v4/Build20.md)。无法核验或改写有风险时，请在工作台核对。ProseMirror 输入框的自动回填会临时使用剪贴板。
 
 <p align="center">
   <img src="docs/v4/工作台差异.png" width="640" alt="工作台中用红色和绿色标注草稿与改写的差异">

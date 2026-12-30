@@ -76,7 +76,7 @@ private struct LocalEditor: View {
                         in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading) {
                         Text("轻改").font(.title3.bold())
-                        Text(QingGai.candidate ? "4.0 候选" : "版本 4.0.0").foregroundStyle(.secondary).font(
+                        Text(QingGai.candidate ? "4.0 候选" : "版本 4.0.1").foregroundStyle(.secondary).font(
                             .caption)
                     }
                 }.padding(10).padding(.bottom, 12)
@@ -263,7 +263,7 @@ private struct LocalEditor: View {
         default:
             Section { CheckVersion() }
             Section {
-                Label("轻改 4.0.0", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
+                Label("轻改 4.0.1", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
                 Text("在当前聊天里写清楚你真正想问的问题。")
                 hint("轻改只更新草稿，发送由你决定。它是独立的 Mac 菜单栏工具。")
             }
