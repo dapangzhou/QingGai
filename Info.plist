@@ -6,7 +6,7 @@
 <key>CFBundleName</key><string>轻改</string>
 <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
 <key>CFBundleShortVersionString</key><string>4.0.0</string>
-<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleVersion</key><string>21</string>
 <key>CFBundleExecutable</key><string>QingGai</string>
 <key>CFBundleIconFile</key><string>QingGai</string>
 <key>CFBundlePackageType</key><string>APPL</string>
@@ -16,7 +16,7 @@
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>NSAccessibilityUsageDescription</key><string>用于定位 ChatGPT 和 Codex 输入框。在主动点击优化时，按设置读取当前对话的近期文字并改写草稿，不自动发送聊天。</string>
 <key>NSServices</key><array><dict>
-<key>NSMenuItem</key><dict><key>default</key><string>轻改 4 · 打开选区</string></dict>
+<key>NSMenuItem</key><dict><key>default</key><string>轻改 · 打开选区</string></dict>
 <key>NSMessage</key><string>optimizeSelection</string>
 <key>NSUserData</key><string>com.openai.codex</string>
 <key>NSPortName</key><string>轻改</string>
@@ -26,7 +26,7 @@
 <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><array><string>com.openai.codex</string></array></dict>
 </dict>
 <dict>
-<key>NSMenuItem</key><dict><key>default</key><string>轻改 4 经典版 · 打开选区</string></dict>
+<key>NSMenuItem</key><dict><key>default</key><string>轻改经典版 · 打开选区</string></dict>
 <key>NSMessage</key><string>optimizeSelection</string>
 <key>NSUserData</key><string>com.openai.chat</string>
 <key>NSPortName</key><string>轻改</string>

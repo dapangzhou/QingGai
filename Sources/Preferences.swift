@@ -132,7 +132,7 @@ private struct LocalEditor: View {
                     ForEach(Speed.allCases, id: \.rawValue) { s in Text(s.title).tag(s.rawValue) }
                 }.pickerStyle(.segmented)
                 hint(
-                    ["根据问题难度调整改写程度，通常调用一次。", "只做必要的润色，使用更少上文。", "先改写，再核对原意和条件。可单独选择复核模型。"][
+                    ["按需调整改写程度，有风险时可能再调用一次复核。", "只做必要的润色，使用更少上文。", "先改写，再核对原意和条件。可单独选择复核模型。"][
                         Speed(rawValue: speed)?.rawValue ?? 0])
                 Picker("默认优化方式", selection: $style) {
                     ForEach(Style.allCases, id: \.rawValue) { s in Text(s.name).tag(s.rawValue) }
@@ -158,8 +158,11 @@ private struct LocalEditor: View {
                 }
             }
             Section("聊天联动") {
-                hint("在聊天输入框选中文字，通过「服务 → 轻改 4 · 打开选区」导入。此操作无需控制权限。")
-                hint("控制权限仅供星光集成模式使用。授权后，独立工作台仍不会监听输入框。")
+                let service = QingGai.candidate ? "轻改 4 · 打开选区" : "轻改 · 打开选区"
+                hint("在聊天输入框选中文字，通过「服务 → \(service)」导入。此操作无需控制权限。")
+                hint(QingGai.candidate
+                    ? "授权后，在工作台点击「启用聊天星光」即可试用。"
+                    : "允许轻改访问聊天应用后，点聊天输入框旁的星光即可优化。回填可能临时使用剪贴板。")
                 ForEach(ChatAccess.installed, id: \.self) { host in
                     LabeledContent(ChatAccess.name(host) + " 控制权限") {
                         if ChatAccess.allowed(host: host) {
@@ -266,7 +269,7 @@ private struct LocalEditor: View {
             }
             Section("第一次使用") {
                 hint("按住星光拖动，单击优化。右键打开本次设置，组合优化模式、方式和上文。点「设为默认」并保存后才会影响以后的一键优化。")
-                hint("如需重新授权，请打开系统设置 → 隐私与安全 → 系统与 App 保护覆盖，允许轻改访问 ChatGPT 或 Codex。")
+                hint("如需授权，请在「常规设置 → 聊天联动」点「请求权限」，按 macOS 提示允许轻改访问聊天应用。")
             }
         }
     }

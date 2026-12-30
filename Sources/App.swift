@@ -9,7 +9,7 @@ import ServiceManagement
     static var candidate: Bool { Bundle.main.bundleIdentifier?.hasSuffix(".candidate") == true }
     static func main() {
         // Explicit read-only troubleshooting. Never print a draft, URL, title or identifier.
-        if candidate && CommandLine.arguments.contains("--check-chat") {
+        if CommandLine.arguments.contains("--check-chat") {
             guard let c = Composer.active() else {
                 print("未连接。请核对权限，并将光标放在前台聊天输入框。")
                 exit(2)
@@ -20,7 +20,8 @@ import ServiceManagement
             let focused = watch.observingFocus
             let selection = c.selectedRange != nil
             let direct = c.supportsValueWrite || (c.supportsSelectionWrite && c.writable("AXSelectedTextRange"))
-            print(stamp.target, stamp.status, "焦点监听", focused, "选区范围", selection, "支持直接写入", direct)
+            let method = direct ? "原生写入" : "剪贴板兼容"
+            print(stamp.target, stamp.status, "焦点监听", focused, "选区范围", selection, "编辑器路径", method)
             let stable = Composer.active().map { stamp.matches($0) } == true
             exit(stable && stamp.canWrite && (stamp.identified || focused) && selection ? 0 : 3)
         }

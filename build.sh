@@ -18,6 +18,8 @@ if [[ "${QINGGAI_CANDIDATE:-0}" == 1 ]]; then
     plutil -replace CFBundleIdentifier -string "$identifier" "$p/Info.plist"
     plutil -replace CFBundleDisplayName -string "轻改 4 候选" "$p/Info.plist"
     plutil -replace CFBundleName -string "轻改 4 候选" "$p/Info.plist"
+    plutil -replace NSServices.0.NSMenuItem.default -string "轻改 4 · 打开选区" "$p/Info.plist"
+    plutil -replace NSServices.1.NSMenuItem.default -string "轻改 4 经典版 · 打开选区" "$p/Info.plist"
     for index in 0 1; do
         plutil -replace "NSServices.$index.NSPortName" -string "轻改 4 候选" "$p/Info.plist"
     done
