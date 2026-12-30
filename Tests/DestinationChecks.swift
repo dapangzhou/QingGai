@@ -26,15 +26,16 @@ import AppKit
         check(!liveRoute(nil, nil, shell, .chat, chat), "different app")
         check(!liveRoute(web) && !liveRoute(thread) && !liveRoute(nil, web), "never replace explicit route")
         check(!liveRoute("unknown") && !liveRoute(nil, "") && !liveRoute(web, thread), "conflict or unreadable")
-        func history(_ change: String = "", _ replacement: String? = nil) -> LiveTranscript<String>? {
+        func history(_ change: String = "", _ replacement: String? = nil, images: Int = 0) -> LiveTranscript<String>? {
             let css = [
                 "field": "ProseMirror", "body": "ComposerLayoutBody-1", "footer": "footer-1",
                 "scroll": "thread-scroll-container peer/transcript", "layout": "group/thread-scroll-layout",
-                "content": "transcriptContent-1", "heading": "sr-only", "bubble": "bg-user-message"
+                "content": "transcriptContent-1", "heading": "sr-only", "bubble": "bg-user-message",
+                "thumb": "size-20 cursor-interaction rounded-lg border-strong"
             ]
             let parents = ["field": "body", "body": "footer", "scroll": "layout"]
             let children = ["scroll": ["content", "gap", "footer"], "content": ["list"],
-                "list": ["turns"], "turns": ["heading", "bubble", "rest"]]
+                "list": ["turns"], "turns": ["heading"] + Array(repeating: "thumb", count: images) + ["bubble", "rest"]]
             func name(_ node: String) -> String { node == change ? (replacement ?? node) : node }
             func base(_ node: String) -> String { node == replacement ? change : node }
             return LiveTranscript.capture(
@@ -44,7 +45,8 @@ import AppKit
                     if replacement == nil && change == node { return [] }
                     return (css[base(node)] ?? "").components(separatedBy: " ")
                 },
-                role: { ["field": "AXTextArea", "heading": "AXHeading", "divider": "AXSplitter"][base($0)] ?? "AXGroup" },
+                role: { ["field": "AXTextArea", "heading": "AXHeading", "divider": "AXSplitter",
+                    "thumb": "AXPopUpButton"][base($0)] ?? "AXGroup" },
                 leading: { node, limit in
                     var items = children[base(node)] ?? []
                     if change == "extra" && node == "scroll" { items.append("other") }
@@ -67,6 +69,13 @@ import AppKit
             check(history(node) == nil, "reject unknown structure " + node)
         }
         check(history("divider") != nil && history("divider") != anchor, "pin separator")
+        let pictured = history(images: 1)
+        check(pictured?.thumbnails == ["thumb"] && pictured != anchor, "pin first screenshot")
+        check(history("divider", images: 4)?.thumbnails.count == 4, "screenshots after separator")
+        check(history("thumb", "newButton", images: 1) != pictured, "remounted screenshot invalidates target")
+        check(history("thumb", images: 1) == nil, "reject unrelated popup")
+        check(history("bubble", images: 1) == nil, "screenshot alone cannot identify message")
+        check(history(images: 5) == nil, "bound thumbnail scan")
         check(history("unknown") == nil && history("double") == nil, "unexpected prefixes")
         let liveGuard = WriteGuard()
         check(!liveGuard.check(anchor == history("bubble", "second")), "same window, changed message node")

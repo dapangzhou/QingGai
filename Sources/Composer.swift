@@ -67,9 +67,19 @@ struct Composer {
         return a
     }
     static var preparedPID: pid_t = -1
-    static func prepare(_ root: AXUIElement) {
-        // Some hosts ignore the first request before the web view has loaded.
-        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    static func prepare(_ root: AXUIElement, recoveringShell: Bool = false) {
+        let manual = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        // After login the unified client may expose only its native window. Request
+        // the web tree from this process only, and never toggle an existing AX session.
+        guard recoveringShell, manual == .attributeUnsupported || manual == .notImplemented else { return }
+        let key = "AXEnhancedUserInterface"
+        var writable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(root, key as CFString, &writable) == .success,
+            writable.boolValue, AX.attr(root, key) as? Bool == false
+        else { return }
+        // The setter can report failure even when applied. Normal editor detection
+        // on a later tick is the only signal that the connection actually succeeded.
+        AXUIElementSetAttributeValue(root, key as CFString, kCFBooleanTrue)
     }
     static func active() -> Composer? {
         guard let host = app, ChatAccess.allowed() else { return nil }
@@ -544,7 +554,7 @@ enum ChatAccess {
         let empty = eligible && shell.matches(complete: complete && queue.isEmpty, bounds: bounds)
         if recovery.check(now: start, shell: empty) {
             watch(root, pid: pid)
-            Composer.prepare(root)
+            Composer.prepare(root, recoveringShell: true)
         }
         if !empty { stopWatching() }
         if empty { waitingWindow = bounds; nextScan = start + 0.65 }

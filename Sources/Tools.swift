@@ -127,7 +127,7 @@ struct CheckVersion: View {
                     let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
                     let current =
                         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        ?? "4.0.1"
+                        ?? "4.0.2"
                     link = ver.compare(current, options: .numeric) == .orderedDescending
                     result =
                         link

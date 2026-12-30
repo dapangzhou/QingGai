@@ -180,7 +180,7 @@ import ServiceManagement
     var lastSession: (stamp: ThreadStamp, id: UUID)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
-        status.button?.toolTip = "轻改 4.0.1 · 优化 ChatGPT 提示词"
+        status.button?.toolTip = "轻改 4.0.2 · 优化 ChatGPT 提示词"
         menu.delegate = self; status.menu = menu
         let main = NSMenu()
         let edit = NSMenu(title: "编辑")
@@ -329,7 +329,7 @@ import ServiceManagement
     }
     func diagnose(_ ready: Bool) {
         let value =
-            "version=4.0.1\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+            "version=4.0.2\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
         if value == lastState { return }; lastState = value
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/" + (Self.candidate ? "QingGaiCandidate" : "QingGai"))
@@ -340,7 +340,7 @@ import ServiceManagement
     func retryConnection() {
         passive.retry(); reconnects += 1
         lastEvent = "reconnect"
-        message("正在重新连接，请点一下 Codex 聊天输入框", 2.5)
+        message("正在查找聊天输入框…", 2.5)
         tick()
     }
     @objc func activated(_ note: Notification) {
@@ -386,6 +386,7 @@ import ServiceManagement
             let canDisplay = front && hasPermission && !hideBall && !writing
             let field = canDisplay ? passive.visible() : nil
             if let field {
+                if lastEvent == "reconnect" { lastEvent = "editor-found"; noteUntil = .distantPast }
                 browsing = true
                 let hint = lastEvent == "focus-editor" && noteUntil > Date()
                 let hud = HUD(tip: hint ? note : "", browsing: true, empty: true)
@@ -403,6 +404,9 @@ import ServiceManagement
             diagnose(false); return
         }
         lastFocus = "已连接 · " + ChatAccess.name(host)
+        if lastEvent == "reconnect" || lastEvent == "editor-found" {
+            lastEvent = "reconnected"; noteUntil = .distantPast
+        }
         if UserDefaults.standard.bool(forKey: "v4.analyze"), !writing, running == nil,
             Date().timeIntervalSince(analyzedAt) > 0.7
         {
@@ -1000,7 +1004,7 @@ import ServiceManagement
             let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
             x.state = checked ? .on : .off; menu.addItem(x); return x
         }
-        row("轻改 4.0.1   ·   " + Speed.current.title)
+        row("轻改 4.0.2   ·   " + Speed.current.title)
         let active = services.list.current
         let entry = row("模型服务    " + (active?.name ?? "未启用"))
         let choices = NSMenu()

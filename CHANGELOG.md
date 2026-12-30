@@ -1,5 +1,11 @@
 # 版本记录
 
+## [4.0.2 · Build 23](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.2) · 2026-12-30
+
+- 修复重启后 ChatGPT / Codex 只显示窗口、星光持续等待输入框的问题。找到输入框后清除重连提示。
+- 支持首条消息正文前有截图缩略图的历史聊天，核对时保留对原始界面控件的检查。发现控件更换或布局不明时停止自动回填。
+- [Build 23 实测记录](docs/v4/Build23.md)说明复现方式、恢复情况和适用范围。
+
 ## [4.0.1 · Build 22](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.1) · 2026-12-30
 
 - ChatGPT 和 Codex 的历史聊天支持星光自动回填。点一次星光，保持原输入框聚焦，核验通过后自动替换草稿。按 ⌃⌥Z 撤销。

@@ -147,6 +147,7 @@ enum ChatMode: String {
 struct LiveTranscript<Node: Equatable>: Equatable {
     let footer, content, list, turns, heading, bubble: Node
     let separator: Node?
+    let thumbnails: [Node]
 
     static func capture(
         field: Node, container: Node, parent: (Node) -> Node?,
@@ -178,15 +179,26 @@ struct LiveTranscript<Node: Equatable>: Equatable {
         let groups = leading(list, 2)
         guard groups.count == 1, let turns = groups.first, role(turns) == "AXGroup" else { return nil }
         // Some older threads start with an accessibility separator. Pin it too.
-        let first = leading(turns, 3)
+        // A first message with screenshots has thumbnail buttons between the
+        // heading and the text. Pin each one, without opening or reading it.
+        let first = leading(turns, 7)
         let separator = first.first.flatMap { role($0) == "AXSplitter" ? $0 : nil }
-        let pair = Array(first.dropFirst(separator == nil ? 0 : 1).prefix(2))
-        guard pair.count == 2, role(pair[0]) == "AXHeading", classes(pair[0]).contains("sr-only"),
-            role(pair[1]) == "AXGroup", classes(pair[1]).contains("bg-user-message")
+        var nodes = first.dropFirst(separator == nil ? 0 : 1)
+        guard let heading = nodes.popFirst(), role(heading) == "AXHeading",
+            classes(heading).contains("sr-only") else { return nil }
+        var thumbnails = [Node]()
+        while let item = nodes.first, role(item) == "AXPopUpButton" {
+            let css = classes(item)
+            guard thumbnails.count < 4, css.contains("size-20"), css.contains("cursor-interaction"),
+                css.contains("rounded-lg"), css.contains("border-strong") else { return nil }
+            thumbnails.append(item)
+            nodes = nodes.dropFirst()
+        }
+        guard let bubble = nodes.first, role(bubble) == "AXGroup", classes(bubble).contains("bg-user-message")
         else { return nil }
         return Self(
-            footer: footer, content: content, list: list, turns: turns, heading: pair[0], bubble: pair[1],
-            separator: separator)
+            footer: footer, content: content, list: list, turns: turns, heading: heading, bubble: bubble,
+            separator: separator, thumbnails: thumbnails)
     }
 }
 
