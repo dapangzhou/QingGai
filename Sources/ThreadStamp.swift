@@ -8,11 +8,15 @@ struct ConversationRoute: Equatable {
     static let desktopShell = "app://-/index.html"
     private let shell: Bool
 
+    // An unreadable, conflicting or explicit address never falls back to a live target.
+    func allowsLiveTarget(_ mode: ChatMode?) -> Bool {
+        shell && mode != nil && (sources[0] == nil || sources[0] == "") && sources[2] == nil
+    }
+
     // A new, unsent chat has no server ID. Only the lifetime of the dedicated
     // home composer can qualify, never a generic editor in an existing thread.
     func allowsNewDraft(mode: ChatMode?, home: Bool, transcript: Bool, editor: Bool) -> Bool {
-        shell && mode != nil && home && !transcript && editor
-            && (sources[0] == nil || sources[0] == "") && sources[2] == nil
+        allowsLiveTarget(mode) && home && !transcript && editor
     }
 
     init(host: String, window: String?, webURL: String?, webDocument: String?, mode: ChatMode? = nil) {
@@ -137,6 +141,55 @@ enum ChatMode: String {
     }
 }
 
+// The unified desktop shell remounts the transcript and its composer on navigation.
+// This is a short-lived write target only. Never derive a document ID, project
+// binding, cache key or permission to reuse a result from these UI objects.
+struct LiveTranscript<Node: Equatable>: Equatable {
+    let footer, content, list, turns, heading, bubble: Node
+    let separator: Node?
+
+    static func capture(
+        field: Node, container: Node, parent: (Node) -> Node?,
+        classes: (Node) -> [String], role: (Node) -> String?,
+        leading: (Node, Int) -> [Node]
+    ) -> Self? {
+        let names = classes(container)
+        guard names.contains("thread-scroll-container"), names.contains("peer/transcript"),
+            role(field) == "AXTextArea", classes(field).contains("ProseMirror"),
+            let body = parent(field), classes(body).contains(where: { $0.hasPrefix("ComposerLayoutBody-") })
+        else { return nil }
+        // Exclude inline editors and detached footers. Bound every AX read,
+        // including the turn list which may contain thousands of elements.
+        let roots = leading(container, 4)
+        guard roots.count == 3, let content = roots.first, let footer = roots.last,
+            classes(content).contains(where: { $0.hasPrefix("transcriptContent-") }),
+            classes(footer).contains(where: { $0.hasPrefix("footer-") }),
+            let layout = parent(container), classes(layout).contains("group/thread-scroll-layout")
+        else { return nil }
+        var cursor = body
+        for _ in 0..<10 {
+            guard let next = parent(cursor), role(next) == "AXGroup", next != container else { return nil }
+            cursor = next
+            if cursor == footer { break }
+        }
+        guard cursor == footer else { return nil }
+        let lists = leading(content, 2)
+        guard lists.count == 1, let list = lists.first, role(list) == "AXGroup" else { return nil }
+        let groups = leading(list, 2)
+        guard groups.count == 1, let turns = groups.first, role(turns) == "AXGroup" else { return nil }
+        // Some older threads start with an accessibility separator. Pin it too.
+        let first = leading(turns, 3)
+        let separator = first.first.flatMap { role($0) == "AXSplitter" ? $0 : nil }
+        let pair = Array(first.dropFirst(separator == nil ? 0 : 1).prefix(2))
+        guard pair.count == 2, role(pair[0]) == "AXHeading", classes(pair[0]).contains("sr-only"),
+            role(pair[1]) == "AXGroup", classes(pair[1]).contains("bg-user-message")
+        else { return nil }
+        return Self(
+            footer: footer, content: content, list: list, turns: turns, heading: pair[0], bubble: pair[1],
+            separator: separator)
+    }
+}
+
 struct ThreadStamp {
     let composer: Composer
     private let mode: ChatMode?
@@ -145,10 +198,12 @@ struct ThreadStamp {
     private let route: ConversationRoute
     private let web: AXUIElement?
     private let home: AXUIElement?
+    private let live: LiveTranscript<AXUIElement>?
     let document: String?
-    var canWrite: Bool { identified || home != nil }
+    var canWrite: Bool { identified || home != nil || live != nil }
     var identified: Bool { document != nil }
     var status: String {
+        if live != nil { return "已锁定本次历史聊天输入框" }
         if home != nil { return "已锁定当前新聊天输入框" }
         if identified && container == nil { return "输入框与网页会话地址已匹配" }
         if container == nil { return "未找到可核实的会话容器，只可复制" }
@@ -165,11 +220,25 @@ struct ThreadStamp {
             route.allowsNewDraft(
                 mode: mode, home: layout != nil, transcript: container != nil, editor: Self.isEditor(c))
             ? layout : nil
+        live = layout == nil && route.allowsLiveTarget(mode) ? Self.liveTarget(c, container) : nil
         document =
             layout == nil
             ? route.confirmed(
                 transcript: container != nil,
                 webComposer: web != nil && mode != nil && Self.isPrompt(c)) : nil
+    }
+
+    private static func liveTarget(_ c: Composer, _ container: AXUIElement?) -> LiveTranscript<AXUIElement>? {
+        guard let container else { return nil }
+        return LiveTranscript.capture(
+            field: c.field, container: container, parent: { AX.element($0, "AXParent") },
+            classes: AX.classes, role: { AX.attr($0, "AXRole") as? String },
+            leading: { node, limit in
+                var values: CFArray?
+                guard AXUIElementCopyAttributeValues(node, kAXChildrenAttribute as CFString, 0, limit, &values)
+                    == .success else { return [] }
+                return values as? [AXUIElement] ?? []
+            })
     }
 
     private static func isEditor(_ c: Composer) -> Bool {
@@ -239,7 +308,8 @@ struct ThreadStamp {
         if let home {
             guard let fresh = Self.homeLayout(c), CFEqual(home, fresh), Self.isEditor(c) else { return false }
         }
-        if identified && Self.homeLayout(c) != nil { return false }
+        if (identified || live != nil) && Self.homeLayout(c) != nil { return false }
+        if let live, Self.liveTarget(c, current) != live { return false }
         if container == nil && identified && !Self.isPrompt(c) { return false }
         return route == Self.route(c, web: currentWeb, mode: mode)
             && mode == ChatMode.detect(c, web: currentWeb)

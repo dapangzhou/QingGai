@@ -44,11 +44,13 @@ import ApplicationServices
         guard AXObserverCreate(pid, callback, &created) == .success, let created else { return }
         let root = AXUIElementCreateApplication(pid)
         let pointer = Unmanaged.passUnretained(self).toOpaque()
-        observingFocus =
+        let fieldObserved =
             AXObserverAddNotification(
                 created, root, kAXFocusedUIElementChangedNotification as CFString, pointer) == .success
-        _ = AXObserverAddNotification(
-            created, root, kAXFocusedWindowChangedNotification as CFString, pointer)
+        let windowObserved =
+            AXObserverAddNotification(
+                created, root, kAXFocusedWindowChangedNotification as CFString, pointer) == .success
+        observingFocus = fieldObserved && windowObserved
         observer = created
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
     }

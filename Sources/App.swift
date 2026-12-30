@@ -114,7 +114,7 @@ import ServiceManagement
     var retryPlan: RunOptions?
     var retryStamp: ThreadStamp?
     var ownerStamp: ThreadStamp?
-    var newDraftGuard: WriteGuard?
+    var liveTargetGuard: WriteGuard?
     var activeStamp: ThreadStamp?
     var activeSelection: NSRange?
     weak var activeWriteGuard: WriteGuard?
@@ -165,7 +165,7 @@ import ServiceManagement
         return versions.items.first { $0.id == id }
     }
     func clearEdits() {
-        verifiedAt = 0; ownerStamp = nil; newDraftGuard = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
+        verifiedAt = 0; ownerStamp = nil; liveTargetGuard = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
         pending = nil; lastSession = nil; noteUntil = .distantPast
     }
     var note = "", noteUntil = Date.distantPast
@@ -364,8 +364,8 @@ import ServiceManagement
         versions.trim()
         stack.removeAll { id in !versions.items.contains { $0.id == id } }
         if let p = pending, Date().timeIntervalSince(p.revision.at) >= 600 { pending = nil }
-        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil; newDraftGuard = nil }
-        if !writing, newDraftGuard?.valid == false { clearEdits() }
+        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil; liveTargetGuard = nil }
+        if !writing, liveTargetGuard?.valid == false { clearEdits() }
         let front = Composer.app != nil && !paused && !serviceActive
         if !front && !ui.presented && !deck.open && running == nil && hot.registered == 0 && host.isEmpty {
             return
@@ -755,7 +755,7 @@ import ServiceManagement
                     var reasons = edit.warnings
                     if !stamp.canWrite { reasons.append(stamp.status) }
                     if !stamp.identified && stamp.canWrite && !fence.observingFocus {
-                        reasons.append("无法持续核对新聊天焦点，只可复制")
+                        reasons.append("无法持续核对聊天焦点，只可复制")
                     }
                     if initialSelection == nil { reasons.append("无法核对光标或选区，只可手动复制") }
                     if UserDefaults.standard.integer(forKey: "v4.write") == 3 { reasons.append("已选择仅预览") }
@@ -766,7 +766,7 @@ import ServiceManagement
                     else { self.cancel("draft-changed"); return }
                     self.ticket = nil; self.origin = nil; self.running = nil
                     if !reasons.isEmpty || selected.review {
-                        self.newDraftGuard = nil
+                        self.liveTargetGuard = nil
                         self.owner = c; self.ownerStamp = stamp; self.lastValue = raw
                         self.pending = (
                             initialSelection,
@@ -819,7 +819,7 @@ import ServiceManagement
             retain(raw, result, "选区已变化，未覆盖"); return
         }
         let fence = watch ?? WriteGuard()
-        if undo && !destination.identified && newDraftGuard?.valid != true { return }
+        if undo && !destination.identified && liveTargetGuard?.valid != true { return }
         if watch == nil { fence.watch(c) }
         guard fence.valid, destination.identified || fence.observingFocus else {
             retain(raw, result, "聊天焦点无法持续确认，未写入"); return
@@ -839,7 +839,7 @@ import ServiceManagement
                             && destination.matches(c))
                     },
                     selectionUnchanged: { selection.valid(c, raw) })
-                self.newDraftGuard = destination.identified ? nil : fence
+                self.liveTargetGuard = destination.identified ? nil : fence
                 self.owner = c; self.ownerStamp = destination; self.lastValue = now
                 if !undo {
                     let revision = Revision(

@@ -13,6 +13,64 @@ import AppKit
         let web = "https://chatgpt.com/c/" + a
         let native = "chatgpt://conversation/" + a.lowercased()
         let thread = "codex://threads/" + a
+        // Reusing a field, shell and the exact same draft does not permit a
+        // remounted historical conversation to inherit an in-flight result.
+        let shell = ConversationRoute.desktopShell
+        func liveRoute(_ window: String?, _ document: String? = nil, _ url: String? = shell,
+            _ mode: ChatMode? = .chat, _ host: String = codex) -> Bool {
+            ConversationRoute(host: host, window: window, webURL: url, webDocument: document, mode: mode)
+                .allowsLiveTarget(mode)
+        }
+        check(liveRoute("") && liveRoute(nil, nil, shell, .codex), "unified shell")
+        check(!liveRoute(nil, nil, nil) && !liveRoute(nil, nil, shell, nil), "unknown address or mode")
+        check(!liveRoute(nil, nil, shell, .chat, chat), "different app")
+        check(!liveRoute(web) && !liveRoute(thread) && !liveRoute(nil, web), "never replace explicit route")
+        check(!liveRoute("unknown") && !liveRoute(nil, "") && !liveRoute(web, thread), "conflict or unreadable")
+        func history(_ change: String = "", _ replacement: String? = nil) -> LiveTranscript<String>? {
+            let css = [
+                "field": "ProseMirror", "body": "ComposerLayoutBody-1", "footer": "footer-1",
+                "scroll": "thread-scroll-container peer/transcript", "layout": "group/thread-scroll-layout",
+                "content": "transcriptContent-1", "heading": "sr-only", "bubble": "bg-user-message"
+            ]
+            let parents = ["field": "body", "body": "footer", "scroll": "layout"]
+            let children = ["scroll": ["content", "gap", "footer"], "content": ["list"],
+                "list": ["turns"], "turns": ["heading", "bubble", "rest"]]
+            func name(_ node: String) -> String { node == change ? (replacement ?? node) : node }
+            func base(_ node: String) -> String { node == replacement ? change : node }
+            return LiveTranscript.capture(
+                field: "field", container: "scroll",
+                parent: { change == "inline" && $0 == "body" ? "scroll" : parents[base($0)].map(name) },
+                classes: { node in
+                    if replacement == nil && change == node { return [] }
+                    return (css[base(node)] ?? "").components(separatedBy: " ")
+                },
+                role: { ["field": "AXTextArea", "heading": "AXHeading", "divider": "AXSplitter"][base($0)] ?? "AXGroup" },
+                leading: { node, limit in
+                    var items = children[base(node)] ?? []
+                    if change == "extra" && node == "scroll" { items.append("other") }
+                    if node == "turns" && ["divider", "unknown", "double"].contains(change) {
+                        items.insert(change == "unknown" ? "other" : "divider", at: 0)
+                        if change == "double" { items.insert("divider", at: 0) }
+                    }
+                    if change == "loading" && node == "turns" { items = [] }
+                    return items.prefix(limit).map(name)
+                })
+        }
+        let anchor = history()
+        check(anchor != nil && anchor == history(), "stable original transcript")
+        for node in ["content", "list", "turns", "heading", "bubble", "footer"] {
+            let changed = history(node, "replacement")
+            check(changed != nil && changed != anchor, "reject remounted " + node)
+        }
+        for node in ["field", "body", "footer", "scroll", "layout", "content", "heading", "bubble",
+            "inline", "extra", "loading"] {
+            check(history(node) == nil, "reject unknown structure " + node)
+        }
+        check(history("divider") != nil && history("divider") != anchor, "pin separator")
+        check(history("unknown") == nil && history("double") == nil, "unexpected prefixes")
+        let liveGuard = WriteGuard()
+        check(!liveGuard.check(anchor == history("bubble", "second")), "same window, changed message node")
+        check(!liveGuard.check(anchor == history()), "switch back stays invalid")
         func route(_ window: String?, _ url: String? = nil, _ doc: String? = nil, host: String? = nil)
             -> ConversationRoute
         {
