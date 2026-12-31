@@ -25,6 +25,20 @@ import Foundation
             #"{"status":"completed","error":null,"output":[{"type":"reasoning"},{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"正文"}]}]}"#
         let converse =
             #"{"stopReason":"end_turn","output":{"message":{"role":"assistant","content":[{"reasoningContent":{}},{"text":"正文"}]}}}"#
+        let standard = #"{"message":{"content":"正文"},"finish_reason":"stop"}"#
+        let invalid = [
+            standard + "," + standard,
+            standard.replacingOccurrences(of: #""正文""#, with: #""正文","tool_calls":[{}]"#),
+            standard.replacingOccurrences(of: #""正文""#, with: #""正文","function_call":{}"#),
+            standard.replacingOccurrences(of: #""正文""#, with: #""正文","role":"user""#),
+            standard.replacingOccurrences(of: #""message""#, with: #""index":1,"message""#),
+        ]
+        for item in invalid {
+            let data = Data("{\"choices\":[\(item)]}".utf8)
+            check((try? Engine.decode(data, 200, service: .init(.custom))) == nil, "拒收歧义或工具响应")
+        }
+        let nullable = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"正文","function_call":null,"tool_calls":null},"finish_reason":"stop"}]}"#
+        check(try Engine.decode(Data(nullable.utf8), 200, service: .init(.custom)) == "正文", "兼容空工具字段")
         var accounts = Set<String>()
         for p in Provider.allCases {
             var item = ModelService(p)

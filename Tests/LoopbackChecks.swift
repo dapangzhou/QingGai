@@ -48,6 +48,15 @@ import Foundation
                 guard p.msg.contains(expected[name]!) else { throw p }
             }
         }
+        for name in ["oversize", "unknownSize", "longLine"] {
+            do {
+                let partial: PartialText = { _ in }
+                _ = try await run(name, partial: name == "longLine" ? partial : nil)
+                fatalError("响应超过上限仍被接收")
+            } catch let p as Problem {
+                guard p.msg.contains("过大") else { throw p }
+            }
+        }
         print("PASS 本机 HTTP 普通、流式、掩码往返、复核、复核限流、断流、重定向、缺失标记、429 与 401")
     }
 }

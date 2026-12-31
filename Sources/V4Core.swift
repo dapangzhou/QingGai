@@ -89,37 +89,56 @@ extension ModelService {
 }
 struct Envelope: Sendable {
     let body: String
-    private let pairs: [(String, String)]
+    private let originals: [String]
+    private static let marker = try! NSRegularExpression(pattern: #"⟪隐私[0-9]+⟫"#)
+
     init(_ source: String, protect: Bool) throws {
-        guard protect else { body = source; pairs = []; return }
+        guard protect else { body = source; originals = []; return }
         guard !source.contains("⟪隐私") else { throw Problem("原稿含保留标记，请先移除") }
-        var s = source, list = [(String, String)]()
-        for (rx, _) in Privacy.masks {
-            let matches = rx.matches(in: s, range: NSRange(s.startIndex..., in: s))
-            for m in matches.reversed() {
-                guard let r = Range(m.range, in: s) else { throw Problem("脱敏失败") }
-                let value = String(s[r])
-                if value.contains("⟪隐私") { continue }
-                let tag = "⟪隐私\(list.count)⟫"
-                list.append((tag, value)); s.replaceSubrange(r, with: tag)
+
+        // Find every match on the original. A contact field can overlap an email or phone.
+        let entire = NSRange(source.startIndex..., in: source)
+        let hits = Privacy.masks.flatMap { rule in
+            rule.0.matches(in: source, range: entire).map(\.range)
+        }.sorted { $0.location < $1.location }
+        var spans = [NSRange]()
+        for hit in hits {
+            if let last = spans.last, hit.location < NSMaxRange(last) {
+                spans[spans.count - 1] = NSUnionRange(last, hit)
+            } else {
+                spans.append(hit)
             }
         }
-        pairs = list; body = s
+        var start = source.startIndex, result = "", saved = [String]()
+        for span in spans {
+            guard let range = Range(span, in: source) else { throw Problem("脱敏失败") }
+            result += source[start..<range.lowerBound]
+            result += "⟪隐私\(saved.count)⟫"
+            saved.append(String(source[range]))
+            start = range.upperBound
+        }
+        body = result + source[start...]
+        originals = saved
     }
+
     func restore(_ output: String) throws -> String {
-        let pattern = #"⟪隐私[0-9]+⟫"#
-        guard TextPolicy.matches(body, pattern) == TextPolicy.matches(output, pattern) else {
-            throw Problem("隐私标记缺失、重复或顺序改变，原文已保留")
+        if originals.isEmpty && !output.contains("⟪隐私") { return output }
+        let hits = Self.marker.matches(in: output, range: NSRange(output.startIndex..., in: output))
+        let invalid = Problem("隐私标记缺失、重复或顺序改变，原文已保留")
+        guard hits.count == originals.count else { throw invalid }
+        var start = output.startIndex, result = ""
+        for (index, hit) in hits.enumerated() {
+            guard let range = Range(hit.range, in: output),
+                output[range] == "⟪隐私\(index)⟫" else { throw invalid }
+            result += output[start..<range.lowerBound]
+            result += originals[index]
+            start = range.upperBound
         }
-        var t = output
-        for (mark, raw) in pairs {
-            guard t.components(separatedBy: mark).count == 2 else { throw Problem("隐私标记缺失或重复，原文已保留") }
-            t = t.replacingOccurrences(of: mark, with: raw)
-        }
-        if t.contains("⟪隐私") { throw Problem("发现未知隐私标记") }
-        return t
+        result += output[start...]
+        guard !result.contains("⟪隐私") else { throw Problem("发现未知隐私标记") }
+        return result
     }
-    var masked: Bool { !pairs.isEmpty }
+    var masked: Bool { !originals.isEmpty }
 }
 struct Delivery: Sendable {
     let main: ModelService, review: ModelService
@@ -127,7 +146,8 @@ struct Delivery: Sendable {
     let mode: PrivacyLevel
     let privacy: PrivacyPolicy
     let blocked: [String]
-    var envelope: Envelope
+    let envelope: Envelope
+    private let maskRequested: Bool
     let history: History
     let speed: Speed
     let style: Style
@@ -156,9 +176,10 @@ struct Delivery: Sendable {
         self.privacy = policy
         self.mode = policy.level; blocked = terms.filter { !$0.isEmpty }
         let h = policy.isolated ? .empty("完全隔离") : history
-        let plan = Plan.build(draft, style: style, speed: speed, history: h, repeated: repeated)
+        // Fixed routes without preferences only need the plan for the outgoing masked body.
+        lazy var plan = Plan.build(draft, style: style, speed: speed, history: h, repeated: repeated)
         self.speed = speed; self.style = style; self.repeated = repeated
-        let list = ServiceList.load()
+        lazy var list = ServiceList.load()
         let routing = d.integer(forKey: "v4.routing")
         let slot =
             routing == 2
@@ -194,14 +215,27 @@ struct Delivery: Sendable {
                 turns: h.turns.map {
                     Turn(user: Privacy.mask($0.user), assistant: Privacy.mask($0.assistant))
                 }, label: h.label) : h
-        envelope = try Envelope(
-            TextPolicy.validate(draft), protect: policy.enhanced || d.bool(forKey: "v4.mask"))
+        maskRequested = policy.enhanced || d.bool(forKey: "v4.mask")
+        envelope = try Envelope(TextPolicy.validate(draft), protect: maskRequested)
         guide = Guidance(
             preferences: usePref, target: target, supplement: supplemental,
             frozenProfile: usePref ? plan.profile : "")
         if envelope.masked { guide.supplement += "\n形如 ⟪隐私0⟫ 的每个标记必须原位、原样保留一次。" }
     }
+    func validateSettings(reviewing: Bool) throws {
+        let defaults = UserDefaults.standard
+        let current = PrivacyLevel.current
+        guard (current != .isolated || privacy.isolated),
+            (current != .enhanced || privacy.enhanced),
+            (current != .local || (reviewing ? review : main).local),
+            !defaults.bool(forKey: "v4.mask") || maskRequested
+        else { throw Problem("隐私设置已变化，请重新预览") }
+        if reviewing && (cap < 2 || defaults.bool(forKey: "v4.single")) {
+            throw Problem("已限制为单次请求，不再复核")
+        }
+    }
     func request(_ id: UUID, key: String, second: String? = nil) throws -> URLRequest {
+        try validateSettings(reviewing: second != nil)
         if let second {
             guard !Privacy.restricted(second, terms: blocked) else { throw Problem("初稿命中项目保护词，不复核") }
             // Material can hide a mask inside a local quotation. Validate the reconstructed
@@ -258,8 +292,10 @@ enum Ledger {
         let d = DateFormatter(); d.locale = Locale(identifier: "en_US_POSIX"); d.dateFormat = "yyyy-MM-dd";
         return d.string(from: Date())
     }
-    static var monthly: Double {
-        records.filter { $0.day.hasPrefix(String(today.prefix(7))) }.reduce(0) { $0 + $1.amount }
+    static var monthly: Double { monthlyTotal(records) }
+    static func monthlyTotal(_ records: [CountRecord]) -> Double {
+        let month = String(today.prefix(7))
+        return records.reduce(0) { $0 + ($1.day.hasPrefix(month) ? $1.amount : 0) }
     }
     static func accept() throws {
         let limit = UserDefaults.standard.double(forKey: "v4.budget")
@@ -288,6 +324,25 @@ enum Ledger {
 
 typealias PartialText = @MainActor @Sendable (String) -> Void
 enum V4Transport {
+    private static let maxBytes = 4_000_000
+
+    // Enforce the same bound for ordinary replies, streaming fallbacks and missing Content-Length.
+    static func boundedResponse(_ request: URLRequest, partial: PartialText? = nil) async throws -> (Data, URLResponse) {
+        let (stream, response) = try await Engine.session.bytes(for: request)
+        guard response.expectedContentLength <= maxBytes else { throw Problem("响应过大") }
+        if let partial, response.mimeType == "text/event-stream" {
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (Data(), response) }
+            // Bound bytes before splitting lines, including a peer that never sends a newline.
+            return (try await readStream(stream.prefix(maxBytes + 1).lines, partial: partial), response)
+        }
+        var data = Data()
+        for try await byte in stream {
+            guard data.count < maxBytes else { throw Problem("响应过大") }
+            data.append(byte)
+        }
+        return (data, response)
+    }
+
     static func receive(_ request: URLRequest, service: ModelService, partial: PartialText?) async throws -> (
         Data, URLResponse
     ) {
@@ -303,28 +358,20 @@ enum V4Transport {
         guard let partial, service.provider.format == .chat, let body = request.httpBody,
             var json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
         else {
-            return try await Engine.session.data(for: request)
+            return try await boundedResponse(request)
         }
         json["stream"] = true
         request.httpBody = try JSONSerialization.data(withJSONObject: json)
-        let (stream, response) = try await Engine.session.bytes(for: request)
-        guard response.mimeType == "text/event-stream" else {
-            var data = Data()
-            for try await byte in stream {
-                guard data.count < 4000000 else { throw Problem("响应过大") }; data.append(byte)
-            }
-            return (data, response)
-        }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { return (Data(), response) }
-        return (try await readStream(stream.lines, partial: partial), response)
+        return try await boundedResponse(request, partial: partial)
     }
     static func readStream<S: AsyncSequence>(_ lines: S, partial: PartialText) async throws -> Data
     where S.Element == String {
         var all = "", ended = false, finish = "", model = "", usage = [String: Any](), last = Date.distantPast
-        var bytes = 0
+        var bytes = 0, units = 0, matched = 0
+        let forbidden = Array("<think>".utf8)
         for try await line in lines {
             bytes += line.utf8.count
-            guard bytes < 4_000_000 else { throw Problem("流式响应过大") }
+            guard bytes < maxBytes else { throw Problem("流式响应过大") }
             try Task.checkCancellation()
             if !line.hasPrefix("data:") { continue }
             let payload = TextPolicy.plain(String(line.dropFirst(5)))
@@ -334,22 +381,29 @@ enum V4Transport {
             else { throw Problem("流式内容异常，保留原稿") }
             if let s = obj["model"] as? String { model = s }
             if let u = obj["usage"] as? [String: Any] { usage = u }
-            if let choices = obj["choices"] as? [[String: Any]], let item = choices.first {
-                guard finish.isEmpty && choices.count == 1 && (item["index"] as? Int ?? 0) == 0 else {
+            guard let choices = obj["choices"] as? [[String: Any]] else {
+                if obj["choices"] == nil && obj["usage"] is [String: Any] { continue }
+                throw Problem("流式内容异常，保留原稿")
+            }
+            if let item = choices.first {
+                guard finish.isEmpty && choices.count == 1 && ModelAPI.firstChoice(item) else {
                     throw Problem("流式响应出现多个结果")
                 }
                 if let reason = item["finish_reason"] as? String { finish = reason }
+                guard item["delta"] is [String: Any] || (item["delta"] == nil && finish == "stop") else {
+                    throw Problem("流式正文异常，保留原稿")
+                }
                 if let delta = item["delta"] as? [String: Any] {
-                    if delta["refusal"] as? String != nil || delta["tool_calls"] != nil
-                        || delta["function_call"] != nil
-                    {
-                        throw Problem("模型拒绝生成")
-                    }
+                    guard ModelAPI.textOnly(delta) else { throw Problem("模型拒绝生成") }
                     if let text = delta["content"] as? String {
-                        all += text
-                        guard all.utf16.count <= 36000, !all.contains("<think>") else {
-                            throw Problem("响应异常")
+                        units += text.utf16.count
+                        guard units <= 36000 else { throw Problem("响应异常") }
+                        // The only possible overlapping prefix of this ASCII marker starts at '<'.
+                        for byte in text.utf8 {
+                            matched = byte == forbidden[matched] ? matched + 1 : (byte == forbidden[0] ? 1 : 0)
+                            if matched == forbidden.count { throw Problem("响应异常") }
                         }
+                        all += text
                         if Date().timeIntervalSince(last) > 0.12 { last = Date(); await partial(all) }
                     }
                 }

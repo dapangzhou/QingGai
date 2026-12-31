@@ -4,7 +4,11 @@ enum Changes {
     static func mark(_ lhs: String, _ rhs: String) -> (IndexSet, IndexSet) {
         let a = Array(lhs), b = Array(rhs)
         var removed = IndexSet(), added = IndexSet()
+        // Without a common character the minimal edit is a full replacement.
         if a.count + b.count <= 3200 {
+            if min(a.count, b.count) >= 256 && Set(a).isDisjoint(with: b) {
+                return (IndexSet(integersIn: a.indices), IndexSet(integersIn: b.indices))
+            }
             for change in b.difference(from: a) {
                 switch change {
                 case .insert(let i, _, _): added.insert(i)

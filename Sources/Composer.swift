@@ -66,7 +66,7 @@ struct Composer {
         }
         return a
     }
-    static var preparedPID: pid_t = -1
+    @MainActor static var preparedPID: pid_t = -1
     static func prepare(_ root: AXUIElement, recoveringShell: Bool = false) {
         let manual = AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         // After login the unified client may expose only its native window. Request
@@ -81,7 +81,7 @@ struct Composer {
         // on a later tick is the only signal that the connection actually succeeded.
         AXUIElementSetAttributeValue(root, key as CFString, kCFBooleanTrue)
     }
-    static func active() -> Composer? {
+    @MainActor static func active() -> Composer? {
         guard let host = app, ChatAccess.allowed() else { return nil }
         let pid = host.processIdentifier, root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.22)
@@ -161,7 +161,7 @@ struct Composer {
     func identical(to other: Composer) -> Bool {
         pid == other.pid && CFEqual(window, other.window) && CFEqual(field, other.field)
     }
-    func current(_ raw: String) -> Bool {
+    @MainActor func current(_ raw: String) -> Bool {
         guard let t = Composer.active(), identical(to: t), let s = t.value else { return false }
         return s.utf16.elementsEqual(raw.utf16)
     }

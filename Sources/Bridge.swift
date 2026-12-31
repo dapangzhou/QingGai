@@ -16,7 +16,7 @@ struct SelectionGuard: Equatable {
         self.range = range
         self.text = text ?? ""
     }
-    func valid(_ c: Composer, _ raw: String) -> Bool {
+    @MainActor func valid(_ c: Composer, _ raw: String) -> Bool {
         c.current(raw) && SelectionGuard(c, raw) == self && !c.embedded
     }
 }
@@ -27,7 +27,7 @@ struct HeldResult {
 @MainActor extension QingGai {
     var health: [(String, String)] {
         let hosts = ChatAccess.installed.map { (ChatAccess.name($0) + " 控制权限", ChatAccess.allowed(host: $0) ? "可用" : "未确认") }
-        return [("版本", Self.candidate ? "4.0.2 · 候选" : "4.0.2")] + hosts + [
+        return [("版本", Self.candidate ? "4.0.3 · 候选" : "4.0.3")] + hosts + [
             ("输入框", lastFocus),
             ("上次目标检查", standalone ? "独立模式不回填" : lastDestination),
             ("上文", contextState), ("模型设置", services.list.current == nil ? "未启用" : "已选择配置"),

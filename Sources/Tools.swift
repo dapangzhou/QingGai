@@ -117,8 +117,8 @@ struct CheckVersion: View {
             Task {
                 defer { busy = false }
                 do {
-                    let (data, response) = try await Engine.session.data(
-                        from: URL(string: "https://api.github.com/repos/dapangzhou/QingGai/releases/latest")!)
+                    let url = URL(string: "https://api.github.com/repos/dapangzhou/QingGai/releases/latest")!
+                    let (data, response) = try await V4Transport.boundedResponse(URLRequest(url: url))
                     guard (response as? HTTPURLResponse)?.statusCode == 200,
                         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                         let tag = json["tag_name"] as? String,
@@ -127,7 +127,7 @@ struct CheckVersion: View {
                     let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
                     let current =
                         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        ?? "4.0.2"
+                        ?? "4.0.3"
                     link = ver.compare(current, options: .numeric) == .orderedDescending
                     result =
                         link
@@ -171,10 +171,11 @@ struct RouteSettings: View {
         }
         if let model = store.list.current { PricePanel(model: model).id(model.id) }
         Section("本机用量") {
+            let records = Ledger.records
             TextField("月预算（元，0 不限）", value: $budget, format: .number)
-            Text("本月已有估算 ¥\(Ledger.monthly, specifier:"%.4f")。达到预算后停止下一次改写。未知费用不计入，无法作为账单硬上限。").font(.callout)
+            Text("本月已有估算 ¥\(Ledger.monthlyTotal(records), specifier:"%.4f")。达到预算后停止下一次改写。未知费用不计入，无法作为账单硬上限。").font(.callout)
             Button("刷新") { refreshed = Date() }
-            ForEach(Array(Ledger.records.reversed().prefix(60).enumerated()), id: \.offset) { _, item in
+            ForEach(Array(records.reversed().prefix(60).enumerated()), id: \.offset) { _, item in
                 VStack(alignment: .leading) {
                     Text(item.day + "　" + item.model)
                     Text(

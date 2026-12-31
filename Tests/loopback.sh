@@ -32,15 +32,20 @@ class Test(http.server.BaseHTTPRequestHandler):
    data='data: '+json.dumps(dict(choices=[dict(delta=dict(content=reply),finish_reason='stop')]))+'\n\n'
    if name!='interrupt':data+='data: [DONE]\n\n'
   else:data=json.dumps(dict(choices=[dict(message=dict(content=reply),finish_reason='stop')]))
+  if name in ('oversize','unknownSize'):data += ' '*4000001
+  if name=='longLine':stream=True;data='data: '+'x'*4000001
   self.send_response(status)
+  if name=='oversize':self.send_header('Content-Length',str(len(data.encode())))
   if status==307:self.send_header('Location','/forbidden')
   self.send_header('Content-Type','text/event-stream' if stream else 'application/json')
   self.end_headers()
-  self.wfile.write(data.encode())
+  try:self.wfile.write(data.encode())
+  except (BrokenPipeError,ConnectionResetError):
+   if name not in ('oversize','unknownSize','longLine'):raise
 with http.server.HTTPServer(('127.0.0.1',0),Test) as server:
  t=threading.Thread(target=server.serve_forever,daemon=True);t.start()
  try:subprocess.run([sys.argv[1],str(server.server_port)],check=True,timeout=45)
  finally:server.shutdown();t.join()
-assert calls==['normal','stream','review','review','busy','busy','detached','interrupt','redirect','missing','rate','auth'],calls
-print('PASS 12 local requests, detached review skipped, zero credential headers, no redirect or silent retry')
+assert calls==['normal','stream','review','review','busy','busy','detached','interrupt','redirect','missing','rate','auth','oversize','unknownSize','longLine'],calls
+print('PASS 15 local requests, oversized replies blocked, detached review skipped, zero credential headers, no redirect or silent retry')
 PY

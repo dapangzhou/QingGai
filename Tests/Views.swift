@@ -44,6 +44,11 @@ import AppKit
         precondition(attributed.attribute(.strikethroughStyle, at: 4, effectiveRange: nil) != nil)
         let large = String(repeating: "🥹", count: 6000)
         precondition(Changes.mark(large + "a", large + "b").0.count == 1)
+        let entirelyNew = Changes.mark(String(repeating: "甲", count: 1600), String(repeating: "乙", count: 1600))
+        precondition(entirelyNew.0 == IndexSet(integersIn: 0..<1600) && entirelyNew.1 == entirelyNew.0)
+        let common = String(repeating: "星", count: 300)
+        let shared = Changes.mark("前" + common + "甲", "后" + common + "乙")
+        precondition(shared.0 == IndexSet([0, 301]) && shared.1 == shared.0)
         let review = Comparison(
             [Revision(before: "想看📚月亮", after: "想看📚星星", at: Date(), style: .smart, speed: .quick)],
             review: true)

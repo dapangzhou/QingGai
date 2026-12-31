@@ -205,12 +205,7 @@ enum Engine {
             }
             func call(_ review: String?) async throws -> String {
                 let service = review == nil ? packet.main : packet.review
-                let current = PrivacyLevel.current
-                guard
-                    (current != .isolated || packet.privacy.isolated)
-                        && (current != .enhanced || packet.privacy.enhanced)
-                        && (current != .local || service.local)
-                else { throw Problem("隐私设置已变化，请重新预览") }
+                try packet.validateSettings(reviewing: review != nil)
                 try Ledger.accept()
                 let key = try service.local ? "" : Vault.read(service)
                 let req = try packet.request(id, key: key, second: review)
@@ -218,6 +213,7 @@ enum Engine {
                 if review != nil {
                     if await onReview?() == false { throw ReviewUnavailable() }
                     try Task.checkCancellation()
+                    try packet.validateSettings(reviewing: true)
                 }
                 do {
                     if record { Metrics.update { $0.calls += 1 } }

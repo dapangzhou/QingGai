@@ -6,15 +6,15 @@ QingGai is a native Swift menu bar app for the ChatGPT and Codex desktop compose
 
 ![The floating toolbar in dark mode](images/toolbar.png)
 
-## Download QingGai 4.0.2
+## Download QingGai 4.0.3
 
-[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.2/QingGai-4.0.2-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.2)
+[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.3/QingGai-4.0.3-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.3)
 
-Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.2 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.3 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
 
-## New in 4.0.2
+## New in 4.0.3
 
-The star can recover automatically when the unified desktop app exposes only its window after login. QingGai also recognizes supported conversations that start with screenshots and text. It checks up to four thumbnail controls without opening images. See the [Build 23 checks](v4/Build23.md).
+QingGai handles long streams faster and checks privacy and request limits again after preview. Redaction now covers overlapping contact fields. Unexpected tool calls, ambiguous replies and oversized responses leave the draft intact. In a local test with 4,000 chunks, median receive and decode time fell from 482 ms to 39 ms. This test excludes cloud inference. See the [Build 24 results](v4/Build24.md).
 
 ## Using QingGai
 
@@ -26,7 +26,7 @@ In both new and existing chats, the floating star may temporarily use the clipbo
 
 ## If the star disappears in Codex
 
-Version 4.0.2 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If the star is waiting for the editor, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
+Version 4.0.3 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If the star is waiting for the editor, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
 
 When upgrading, quit QingGai and back up the previous app before replacing it. You can keep your existing model profiles. macOS may ask you to confirm accessibility and Keychain access again.
 

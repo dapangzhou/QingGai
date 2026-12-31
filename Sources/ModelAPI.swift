@@ -55,6 +55,17 @@ enum ModelAPI {
         return req
     }
 
+    static func firstChoice(_ item: [String: Any]) -> Bool {
+        item["index"] == nil || item["index"] as? Int == 0
+    }
+
+    static func textOnly(_ message: [String: Any]) -> Bool {
+        func absent(_ key: String) -> Bool { message[key] == nil || message[key] is NSNull }
+        return absent("refusal") && absent("tool_calls") && absent("function_call")
+            && (absent("role") || message["role"] as? String == "assistant")
+            && (absent("content") || message["content"] is String)
+    }
+
     static func content(_ data: Data, _ status: Int, service: ModelService) throws -> String {
         let vendor = service.provider.preset.title
         switch status {
@@ -76,11 +87,12 @@ enum ModelAPI {
         else { throw invalid }
         switch service.provider.format {
         case .chat:
-            guard let item = (json["choices"] as? [Object])?.first, let msg = item["message"] as? Object,
+            guard let choices = json["choices"] as? [Object], choices.count == 1,
+                let item = choices.first, firstChoice(item), let msg = item["message"] as? Object,
                 let raw = msg["content"] as? String
             else { throw invalid }
             guard item["finish_reason"] as? String == "stop",
-                msg["refusal"] == nil || msg["refusal"] is NSNull
+                textOnly(msg)
             else { throw partial }
             // Other providers may resolve aliases to snapshots or deployment names.
             if service.provider == .go && (json["model"] as? String)?.hasPrefix(service.model) != true {
