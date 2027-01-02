@@ -96,7 +96,7 @@ struct PlacementArea: Equatable {
 enum QuickAction: String {
     case interview = "访谈", studio = "工作台", isolated = "隔离"
     case optimize = "优化", focus = "定位输入框", preview = "上文", draft = "仅草稿", more = "•••"
-    case undo = "还原", compare = "对比", again = "再优化", stop = "停止", retry = "重试", verify = "核对"
+    case undo = "撤销", compare = "对比", again = "再优化", stop = "停止", retry = "重试", verify = "核对"
     var title: String { self == .more ? "更多" : rawValue }
     var span: Double { self == .more ? 36 : max(46, Double(rawValue.count) * 13 + 20) }
 }
@@ -112,7 +112,8 @@ struct PointerPress {
         if hypot(p.x - start.x, p.y - start.y) >= 4 { moved = true }
     }
     func accepts(_ p: Phase, started current: Double, action hit: QuickAction?, onBar: Bool) -> Bool {
-        !moved && started == current && phase == p && action != nil && action == hit && fromBar == onBar
+        !moved && started == current && phase.controlPhase == p.controlPhase
+            && action != nil && action == hit && fromBar == onBar
     }
 }
 struct Grip {

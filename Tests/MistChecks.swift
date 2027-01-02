@@ -54,9 +54,16 @@ import AppKit
             if ![Phase.idle, .undoable].contains(phase) {
                 let row = v.ribbon
                 check(row.active && row.dock != nil, "shown \(phase)")
-                check(
-                    !row.content.title.isEmpty && row.alphaValue > 0.9,
-                    "legible \(phase) \(density) \(elapsed)")
+                if phase == .done {
+                    check(row.content.actions == [.undo] && row.content.tools, "single undo label")
+                    check(row.content.value.isEmpty && row.content.detail.isEmpty, "no additional text")
+                    check(!row.isAccessibilityElement() && v.accessibilityLabel() == "撤销上次优化", "single AX control")
+                    let hit = row.content.targets(row.dock!)[0].1
+                    check(hit.width >= 44 && row.action(.init(x: hit.midX, y: hit.midY)) == .undo, "undo target")
+                } else {
+                    check(!row.content.title.isEmpty, "legible \(phase) \(density) \(elapsed)")
+                }
+                check(row.alphaValue > 0.9, "visible label")
                 check(row.content.actions.contains(.stop) == phase.canStop, "can cancel \(phase)")
                 check(
                     visible.contains(row.dock!.frame) && !sample.intersects(row.dock!.frame),
@@ -84,9 +91,13 @@ import AppKit
         test(.review, 7)
         check(r.content.title == "正在复核", "deep review")
         test(.done, 9)
-        check(v.check.strokeEnd == 1 && v.visiblePhase == .done, "confirmed")
+        check(v.check.isHidden && !v.center.isHidden && v.visiblePhase == .done, "confirmed undo arrow")
         v.drawAt(now + 3.6); v.drawAt(now + 3.9)
         check(v.visiblePhase == .undoable && r.dock == nil, "return to arrow")
+        check(v.primary(.undoable) == .undo && v.toolTip == "撤销上次优化", "collapsed undo")
+        v.show(HUD(phase: .done, started: now, verified: now), settings: MistOptions(tools: false))
+        v.drawAt(now + 0.25)
+        check(r.dock == nil && v.primary(v.visiblePhase) == .undo, "compact mode keeps undo on arrow")
         test(.manual, 7); v.drawAt(now + 6)
         check(v.visiblePhase == .manual && r.dock == nil, "pending compact")
         test(.idle, 0); v.drawAt(now + 1.2)

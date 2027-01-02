@@ -1,6 +1,103 @@
 import AppKit
 import ApplicationServices
 
+// AX ranges are UTF-16 offsets. A caret is a real snapshot, distinct from missing AX data.
+struct SelectionGuard: Equatable {
+    let range: NSRange
+    let text: String
+    // Swift String equality considers different Unicode encodings equivalent.
+    // AX ranges, history and undo all belong to the exact UTF-16 snapshot.
+    static func sameDraft(_ lhs: String?, _ rhs: String?) -> Bool {
+        guard let lhs, let rhs else { return lhs == nil && rhs == nil }
+        return lhs.utf16.elementsEqual(rhs.utf16)
+    }
+    // Range(_:in:) alone can split a combining sequence or a joined emoji.
+    private static func characters(_ range: NSRange, in raw: String) -> Range<String.Index>? {
+        guard range.location >= 0, range.length >= 0,
+            range.location <= raw.utf16.count, range.length <= raw.utf16.count - range.location,
+            let span = Range(range, in: raw),
+            span.lowerBound.samePosition(in: raw) != nil, span.upperBound.samePosition(in: raw) != nil
+        else { return nil }
+        return span
+    }
+    init?(_ c: Composer, _ raw: String) {
+        self.init(range: c.selectedRange, text: c.selection, raw: raw)
+    }
+    init?(range: NSRange?, text: String?, raw: String) {
+        guard let range, let span = Self.characters(range, in: raw), raw[span].utf16.elementsEqual((text ?? "").utf16)
+        else { return nil }
+        self.range = range
+        self.text = text ?? ""
+    }
+    // Delivery sees only the passage. Match both boundaries locally, using the
+    // same spelling variants as Privacy.restricted, without attaching surrounding text.
+    func validateSource(_ raw: String, terms: [String]) throws {
+        _ = try TextPolicy.validate(raw)
+        try Self.checkProject(terms, in: raw, selection: range)
+    }
+    static func checkProject(_ terms: [String], in raw: String, selection: NSRange) throws {
+        guard !terms.isEmpty else { return }
+        guard let span = characters(selection, in: raw) else { throw Problem("无法核对选区") }
+        func matches(_ text: String, _ selected: NSRange) -> Bool {
+            let source = text as NSString
+            for term in terms where !term.isEmpty {
+                var start = 0
+                while start < NSMaxRange(selected) {
+                    let hit = source.range(
+                        of: term, options: [.caseInsensitive, .widthInsensitive],
+                        range: NSRange(location: start, length: source.length - start))
+                    if hit.location >= NSMaxRange(selected) { break }
+                    if NSMaxRange(hit) > selected.location { return true }
+                    // Overlapping occurrences can straddle the selection boundary.
+                    start = hit.location + 1
+                }
+            }
+            return false
+        }
+        func clean(_ value: Substring) -> String {
+            value.replacingOccurrences(of: "\r\n", with: "").replacingOccurrences(of: "\r", with: "")
+                .replacingOccurrences(of: "\u{200b}", with: "").replacingOccurrences(of: "\n", with: "")
+        }
+        let prefix = clean(raw[..<span.lowerBound]), part = clean(raw[span])
+        let range = NSRange(location: prefix.utf16.count, length: part.utf16.count)
+        if matches(raw, selection) || matches(prefix + part + clean(raw[span.upperBound...]), range) {
+            throw Problem("选区涉及项目保护词，已保留原稿")
+        }
+    }
+    // The model sees trimmed input. Keep its surrounding separators in the editor.
+    func replacing(in raw: String, with replacement: String, terms: [String] = []) throws -> String {
+        guard let span = Self.characters(range, in: raw), raw[span].utf16.elementsEqual(text.utf16),
+            !TextPolicy.plain(text).isEmpty, !TextPolicy.plain(replacement).isEmpty
+        else { throw Problem("无法核对选区或结果，未改动原稿") }
+        if TextPolicy.sameContent(text, replacement) { return raw }
+        let ws = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{200b}\u{feff}"))
+        let gap: (Character) -> Bool = { $0.unicodeScalars.allSatisfy { ws.contains($0) } }
+        let prefix = text.prefix(while: gap), suffix = text.reversed().prefix(while: gap).reversed()
+        let result = raw.replacingCharacters(in: span, with: String(prefix) + TextPolicy.plain(replacement) + String(suffix))
+        // Check the actual editor length before trimming or normalizing line endings.
+        guard result.utf16.count <= 16000 else { throw Problem("合并后的草稿超出长度限制，已保留原稿") }
+        _ = try TextPolicy.validate(result)
+        let inserted = try inserted(in: raw, result: result)
+        try Self.checkProject(terms, in: result, selection: inserted.range)
+        return result
+    }
+    // Clipboard and AXSelectedText must receive the exact replacement, including
+    // its separators, never the unchanged text on either side of the selection.
+    func inserted(in raw: String, result: String) throws -> (range: NSRange, text: String) {
+        let count = result.utf16.count - (raw.utf16.count - range.length)
+        let inserted = NSRange(location: range.location, length: count)
+        guard range.length > 0, count > 0, let old = Self.characters(range, in: raw),
+            raw[old].utf16.elementsEqual(text.utf16), let new = Self.characters(inserted, in: result),
+            raw[..<old.lowerBound].utf16.elementsEqual(result[..<new.lowerBound].utf16),
+            raw[old.upperBound...].utf16.elementsEqual(result[new.upperBound...].utf16)
+        else { throw Problem("无法核对选区或结果，未改动原稿") }
+        return (inserted, String(result[new]))
+    }
+    @MainActor func valid(_ c: Composer, _ raw: String) -> Bool {
+        c.current(raw) && SelectionGuard(c, raw) == self && !c.embedded
+    }
+}
+
 enum AX {
     static func attr(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
         var result: CFTypeRef?
@@ -201,37 +298,22 @@ struct Composer {
         AXUIElementSetAttributeValue(field, (selected ? "AXSelectedText" : "AXValue") as CFString, value as CFString)
     }
     @MainActor func replace(
-        raw: String, with text: String, validate: () -> Bool, selectionUnchanged: () -> Bool
+        raw: String, with text: String, passage: SelectionGuard?, projectTerms: () -> [String],
+        validate: () -> Bool, selectionUnchanged: () -> Bool
     ) async throws -> String {
         try Task.checkCancellation()
         guard current(raw), !embedded else { throw Problem("输入框或原稿已变化，未覆盖") }
         let mode = UserDefaults.standard.integer(forKey: "v4.write")
         guard mode != 3, validate() else { throw Problem("仅预览或目标未经验证") }
         if mode != 1, try await replaceDirect(
-            raw: raw, with: text, validate: validate, selectionUnchanged: selectionUnchanged)
+            raw: raw, with: text, passage: passage, validate: validate, selectionUnchanged: selectionUnchanged)
         { return text }
-        guard mode != 2 else { throw Problem("隐私优先，未借用剪贴板，请手动复制") }
+        guard mode != 2, ClipboardSnapshot.enabled else { throw ClipboardSnapshot.Restricted() }
         let backup = try ClipboardSnapshot()
-        guard validate(), current(raw), selectionUnchanged() else { throw Problem("回填目标已改变") }
-        if !fullySelected(raw) { try command(0) }
-        var selected = false
-        for _ in 0..<12 {
-            try await Task.sleep(nanoseconds: 25_000_000)
-            guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
-            if fullySelected(raw) {
-                selected = true; break
-            }
-        }
-        guard selected, current(raw), validate(), fullySelected(raw) else {
-            throw Problem("无法核对选区，请手动粘贴")
-        }
-        try Task.checkCancellation()
-        try backup.place(text)
         defer { backup.restore() }
-        guard validate(), !embedded, current(raw), fullySelected(raw), backup.stillOurs else {
-            throw Problem("编辑状态已变，已停止回填")
-        }
-        try command(9)
+        try await paste(
+            raw: raw, with: text, passage: passage, backup: backup, projectTerms: projectTerms, command: command,
+            validate: validate, selectionUnchanged: selectionUnchanged)
         var updated: String?
         for i in 0..<16 {
             try? await Task.sleep(nanoseconds: 55_000_000)
@@ -268,17 +350,61 @@ extension DirectEditor {
             && selection?.utf16.elementsEqual(raw.utf16) == true
     }
 
+    // A changed or unreadable partial selection must never fall back to Select All.
+    // The caller retains the clipboard snapshot until the full draft is read back.
+    func paste(
+        raw: String, with text: String, passage: SelectionGuard?, backup: ClipboardSnapshot,
+        projectTerms: () -> [String], command: (CGKeyCode) throws -> Void,
+        validate: () -> Bool, selectionUnchanged: () -> Bool
+    ) async throws {
+        try Task.checkCancellation()
+        guard validate(), current(raw), !embedded, selectionUnchanged() else { throw Problem("回填目标已改变") }
+        let payload = try passage?.inserted(in: raw, result: text).text ?? text
+        // Undo can restore an entire draft, including project words that were
+        // outside the original selection. Never put those on the clipboard.
+        func requireAllowed() throws {
+            guard ClipboardSnapshot.enabled, !Privacy.secret(payload),
+                !Privacy.restricted(payload), !Privacy.restricted(payload, terms: projectTerms())
+            else { throw ClipboardSnapshot.Restricted() }
+        }
+        try requireAllowed()
+        if passage == nil && !fullySelected(raw) {
+            try command(0)
+            for _ in 0..<12 {
+                try await Task.sleep(nanoseconds: 25_000_000)
+                guard current(raw), validate() else { throw Problem("草稿或会话已变，未覆盖") }
+                if fullySelected(raw) { break }
+            }
+        }
+        func ready() -> Bool {
+            guard validate(), !embedded, current(raw) else { return false }
+            guard let passage else { return fullySelected(raw) }
+            return selectionUnchanged() && selectedRange == passage.range
+                && selection?.utf16.elementsEqual(passage.text.utf16) == true
+        }
+        guard ready() else { throw Problem("无法核对选区，请手动粘贴") }
+        try Task.checkCancellation()
+        try requireAllowed()
+        try backup.place(payload)
+        guard ready(), backup.stillOurs else { throw Problem("编辑状态已变，已停止回填") }
+        try requireAllowed()
+        guard backup.stillOurs else { throw Problem("剪贴板已变化，已停止回填") }
+        try command(9)
+    }
+
     // False permits the compatibility path only when nothing has been changed.
     func replaceDirect(
-        raw: String, with text: String, validate: () -> Bool, selectionUnchanged: () -> Bool
+        raw: String, with text: String, passage: SelectionGuard? = nil,
+        validate: () -> Bool, selectionUnchanged: () -> Bool
     ) async throws -> Bool {
         try Task.checkCancellation()
         guard validate(), current(raw), !embedded, selectionUnchanged() else { throw Problem("目标已变化") }
+        let payload = try passage?.inserted(in: raw, result: text).text
         let canSelect = supportsSelectionWrite
-        var selected = canSelect && fullySelected(raw)
+        var selected = canSelect && (passage != nil || fullySelected(raw))
         var moved = false
         if !selected && !supportsValueWrite {
-            guard canSelect, selectedRange?.length == 0, !raw.isEmpty else { return false }
+            guard passage == nil, canSelect, selectedRange?.length == 0, !raw.isEmpty else { return false }
             guard current(raw), selectionUnchanged(), validate() else { throw Problem("选区已变化") }
             let rc = selectForWrite(raw.utf16.count)
             if rc == .attributeUnsupported || rc == .notImplemented { return false }
@@ -292,10 +418,13 @@ extension DirectEditor {
             guard selected else { throw Problem("未能核对全文选区") }
         }
         try Task.checkCancellation()
-        guard validate(), !embedded, current(raw), moved || selectionUnchanged(),
-            !selected || fullySelected(raw)
+        guard validate(), !embedded, current(raw), moved || selectionUnchanged()
         else { throw Problem("输入框或选区已变化，未回填") }
-        let rc = setText(text, selected: selected)
+        if let passage {
+            guard selectedRange == passage.range, selection?.utf16.elementsEqual(passage.text.utf16) == true
+            else { throw Problem("选区已变化，未回填") }
+        } else if selected && !fullySelected(raw) { throw Problem("全文选区已变化，未回填") }
+        let rc = setText(selected ? (payload ?? text) : text, selected: selected)
         if !moved && (rc == .attributeUnsupported || rc == .notImplemented) { return false }
         guard rc == .success else { throw Problem("未确认直接写入，已停止，请检查输入框") }
         // A transient successful read must not hide a switch or renderer rollback.
@@ -309,6 +438,8 @@ extension DirectEditor {
 }
 
 @MainActor final class ClipboardSnapshot {
+    static var enabled: Bool { [0, 1].contains(UserDefaults.standard.integer(forKey: "v4.write")) }
+    struct Restricted: Error {}
     private let board: NSPasteboard
     private var before = 0, ownCount = -1
     private var saved: [[NSPasteboard.PasteboardType: Data]] = []

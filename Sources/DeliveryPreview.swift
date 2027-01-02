@@ -72,17 +72,17 @@ struct PayloadSheet: View {
                     .textSelection(.enabled).padding(15)
             }.background(.background, in: RoundedRectangle(cornerRadius: 12)).id(full)
             if returnAction != nil {
-                Text("选「优化并复制返回」后，若无风险提示且来源应用仍可用，将临时复制 60 秒并切回聊天。请核对窗口和选区后手动按 ⌘V。")
+                Text("「优化并复制返回」会在来源可核对时临时复制 60 秒并切回聊天。请核对窗口和选区后手动按 ⌘V。")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             } else if localStar {
-                Text("无风险提示且工作台仍在前台时，改写会填回草稿，可撤销。").font(.callout).foregroundStyle(.secondary)
+                Text("工作台仍在前台且内容未变时，改写会填回原处，可撤销。").font(.callout).foregroundStyle(.secondary)
             }
             HStack {
                 Button("返回编辑", action: dismiss).keyboardShortcut(.cancelAction)
                 if let excludeHistory { Button("排除上文，返回编辑", action: excludeHistory) }
                 Spacer()
                 if let returnAction {
-                    Button("仅优化", action: accept)
+                    Button(localStar ? "填回草稿" : "仅优化", action: accept)
                     Button("优化并复制返回", action: returnAction).buttonStyle(.borderedProminent)
                 } else {
                     Button(localStar ? "确认优化并填回工作台" : "确认并优化", action: accept)

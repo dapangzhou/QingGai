@@ -75,6 +75,8 @@ final class Overlay: NSView {
     var hit = CGRect.zero
     var snapHint = false
     var previousTone = "", lastAX = ""
+    private static let waitingTip = "正在连接 Codex 输入框，点按重试"
+    private var draftTip: String?
     let group = CALayer(), disk = CAGradientLayer(), arc = CAGradientLayer(), track = CAShapeLayer(),
         segment = CAShapeLayer()
     let rim = CAGradientLayer(), glint = CAShapeLayer(), light = CAGradientLayer(), spark = CAShapeLayer()
@@ -139,9 +141,9 @@ final class Overlay: NSView {
         return containsButton(convert(p, from: parent)) ? self : nil
     }
     func primary(_ phase: Phase) -> QuickAction? {
-        switch phase {
+        switch phase.controlPhase {
         case .idle: return timeline.state.useFocus ? .focus : .optimize
-        case .undoable: return .optimize
+        case .undoable: return .undo
         case .manual: return .verify
         default: return nil
         }
@@ -171,7 +173,7 @@ final class Overlay: NSView {
         guard !timeline.state.waiting, !controlOpen, near, !blocked, press == nil, !suspended else { return }
         if visiblePhase.processing {
             details = true
-        } else if prefs.tools && (visiblePhase == .idle || visiblePhase == .undoable) {
+        } else if prefs.tools && (visiblePhase == .idle || visiblePhase.controlPhase == .undoable) {
             toolsOpen = true; closingAt = nil; openAt = Timing.now
         }
         refresh()
@@ -240,19 +242,15 @@ final class Overlay: NSView {
         }
         guard release else { return }
         if !near && toolsOpen { dismiss(suppress: false, animated: true) }
-        let phaseBeforeRefresh = visiblePhase
+        let phaseBeforeRefresh = visiblePhase.controlPhase
         refresh()
-        guard phaseBeforeRefresh == visiblePhase else { return }
+        guard phaseBeforeRefresh == visiblePhase.controlPhase else { return }
         let current = bar ? ribbon.action(local) : (containsButton(local) ? primary(visiblePhase) : nil)
         guard gesture.accepts(visiblePhase, started: timeline.state.started, action: current, onBar: bar),
             let target = current, now - acceptedAt >= 0.35,
             !(target == .stop && now - timeline.state.started < 0.35)
         else { return }
-        if timeline.state.verified > 0 && [.done, .undoable, .idle].contains(timeline.state.phase)
-            && timeline.state.phaseAt(now) != visiblePhase
-        {
-            return
-        }
+        guard controlIsCurrent(at: now) else { return }
         acceptedAt = now
         dismiss()
         if target == .more { options?() } else { action?(target) }
@@ -278,9 +276,16 @@ final class Overlay: NSView {
         if press != nil { press = nil; dragAborted?(); NSCursor.arrow.set() }
         snapHint = false
     }
+    private func controlIsCurrent(at now: Double) -> Bool {
+        let s = timeline.state
+        return s.verified <= 0 || s.phase.controlPhase != .undoable
+            || s.phaseAt(now).controlPhase == visiblePhase.controlPhase
+    }
     override func accessibilityPerformPress() -> Bool {
-        guard let target = primary(visiblePhase), !suspended else { return false }
-        action?(target); return true
+        guard let target = primary(visiblePhase), let action, !suspended, controlIsCurrent(at: Timing.now)
+        else { return false }
+        dismiss()
+        action(target); return true
     }
     func hideStrip() {
         if ribbon.dock != nil {
@@ -312,12 +317,12 @@ final class Overlay: NSView {
         let color = d != dark || suspended || prefs.transparent != settings.transparent
         if color { ribbon.appearance = NSAppearance(named: d ? .darkAqua : .aqua) }
         let newSession =
-            state.started != prior.started || state.phaseAt(now) != prior.phaseAt(now)
+            state.started != prior.started || state.phaseAt(now).controlPhase != prior.phaseAt(now).controlPhase
             || state.waiting != prior.waiting || state.useFocus != prior.useFocus
             || state.verified != prior.verified || suspended
         dark = d; prefs = settings; suspended = false
         timeline.enter(state, at: now)
-        if state.waiting != prior.waiting { toolTip = state.waiting ? "正在连接 Codex 输入框，点按重试" : nil }
+        updateTip(state.phaseAt(now), waiting: state.waiting)
         if newSession || (!prefs.tools && toolsOpen) {
             // A state change under the pointer is never a fresh hover.
             if !state.phase.processing || !prior.phase.processing { dismiss() }
@@ -325,6 +330,12 @@ final class Overlay: NSView {
         }
         if color { ribbon.refresh() }
         if changed || state.phase.processing || state.phase == .manual { refresh() }
+    }
+    private func updateTip(_ phase: Phase, waiting: Bool) {
+        let undoTip = Phase.undoable.name
+        if toolTip != Self.waitingTip && toolTip != undoTip { draftTip = toolTip }
+        let tip = waiting ? Self.waitingTip : (phase.controlPhase == .undoable ? undoTip : draftTip)
+        if toolTip != tip { toolTip = tip }
     }
     func scheduleBoundary() {
         clockWork?.cancel()
@@ -362,7 +373,7 @@ final class Overlay: NSView {
         if previousTone == id { return }
         previousTone = id
         let c: (Int, Int, Int)
-        if p == .idle || p == .undoable {
+        if p == .idle {
             c = (0x8b5cf6, 0x5145d9, 0x67e8f9)
         } else if p.success {
             c = (0x34d399, 0x059669, 0x6ee7b7)
@@ -380,7 +391,7 @@ final class Overlay: NSView {
             c = (0x999efe, 0x6061be, 0xa2c8ff)
         }
         disk.colors = [ink(c.0), ink(c.1), ink(p == .idle ? 0x5686ee : c.0)]
-        if p == .idle || p == .undoable || p.processing {
+        if p == .idle || p.processing {
             let alpha: CGFloat = prefs.transparent ? 0.83 : 1
             disk.colors =
                 dark
@@ -406,7 +417,7 @@ final class Overlay: NSView {
         twinkle.path = f; twinkle.fillColor = ink(0xffffff)
         center.path = nil; center.fillColor = nil
         switch p {
-        case .restoring:
+        case .done, .undoable, .restoring:
             let a = CGMutablePath(); a.move(to: .init(x: -6, y: -2)); a.addLine(to: .init(x: 1, y: -2))
             a.addCurve(to: .init(x: 2, y: 5), control1: .init(x: 7, y: -2), control2: .init(x: 8, y: 5))
             a.addPath(line([(-2, -6), (-6, -2), (-2, 2)])); center.path = a
@@ -432,9 +443,11 @@ final class Overlay: NSView {
         let bar: Strip
         var animating = false
         let fixed = UserDefaults.standard.integer(forKey: "v4.placement") == 2 && !s.waiting && !s.browsing
-        if (fixed || toolsOpen || closingAt != nil) && (p == .idle || p == .undoable) {
+        let holdingUndo = p.controlPhase == .undoable && ribbon.content.phase.controlPhase == .undoable
+            && (overBar || press?.fromBar == true)
+        if (fixed || holdingUndo || toolsOpen || closingAt != nil) && (p == .idle || p.controlPhase == .undoable) {
             bar = Strip.menu(s, p)
-            if fixed {
+            if fixed || holdingUndo || p == .done {
                 opacity = 1
             } else if let t = closingAt {
                 opacity = 1 - ease((now - t) / 0.15)
@@ -445,8 +458,10 @@ final class Overlay: NSView {
             animating = opacity < 1 && (toolsOpen || closingAt != nil)
         } else {
             bar = Strip.status(b, s, k, details)
+            if p == .done && (!k.tools || !k.feedback) { opacity = 0 }
         }
-        if press?.fromBar == true && ribbon.dock != nil && (press?.moved == true || press?.phase != p) {
+        if press?.fromBar == true && ribbon.dock != nil
+            && (press?.moved == true || press?.phase.controlPhase != p.controlPhase) {
             // Preserve the source window until AppKit delivers mouseUp, even when the request finishes.
             if let dock = ribbon.dock,
                 let held = Dock.plan(
@@ -463,7 +478,7 @@ final class Overlay: NSView {
             hideStrip(); return false
         }
         var item = bar
-        if item.tools && item.width > space.width - 6 {
+        if item.tools && item.width > space.width - 6 && item.phase.controlPhase != .undoable {
             item.actions = [.more]; item.width = 64
         }
         guard
@@ -501,8 +516,11 @@ final class Overlay: NSView {
             p = b.phase
         let motion = k.motion, full = k.full
         if visiblePhase != p {
-            if !p.processing || !visiblePhase.processing { dismiss() }
+            if visiblePhase.controlPhase != p.controlPhase && (!p.processing || !visiblePhase.processing) {
+                dismiss()
+            }
             visiblePhase = p
+            updateTip(p, waiting: s.waiting)
         }
         let appear = motion ? ease((now - birth) / 0.19) : 1
         let hoverT = motion ? ease((now - hoverStart) / 0.12) : 1
@@ -532,8 +550,8 @@ final class Overlay: NSView {
         }
         let label =
             s.waiting
-            ? "正在连接 Codex 输入框，点按重试"
-            : p == .idle && s.useFocus ? "定位输入框" : p.name + (p.canStop ? cancelHint : "")
+            ? Self.waitingTip
+            : p == .idle && s.useFocus ? "定位输入框" : p.controlPhase.name + (p.canStop ? cancelHint : "")
         if lastAX != label { setAccessibilityLabel(label); lastAX = label }
         let r = k.diameter / 2
         hit = circ(bounds.midX, bounds.midY, r + 4)
@@ -572,11 +590,11 @@ final class Overlay: NSView {
         }
         let sparkle = full ? sin(unit((now - birth) / 0.45) * Double.pi) * 0.12 : 0
         spectrum.transform = transform(hover * 0.12, radius / 11 + sparkle)
-        spectrum.opacity = Float(p == .idle || p == .undoable || p.processing ? 1 : 0)
+        spectrum.opacity = Float(p == .idle || p.processing ? 1 : 0)
         center.isHidden = center.path == nil
         center.transform = transform(
             p == .restoring && motion ? Double.pi * ease(b.age / 0.38) : 0, radius / 14)
-        check.isHidden = p != .done && p != .restored
+        check.isHidden = p != .restored
         check.strokeEnd = k.celebrate ? b.check : 1
         check.transform = transform(0, radius / 13)
         CATransaction.commit()

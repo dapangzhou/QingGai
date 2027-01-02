@@ -4,7 +4,7 @@
 
 ## 从干净目录开始
 
-在 Apple 芯片 Mac 上安装包含 Swift 和 macOS SDK 的开发工具。构建脚本使用 Swift 5 语言模式，目标为 arm64、macOS 14。项目没有第三方 Swift 包依赖。
+以下说明对应 4.0.6 Build 29。在 Apple 芯片 Mac 上安装包含 Swift 和 macOS SDK 的开发工具。构建脚本使用 Swift 5 语言模式，目标为 arm64、macOS 14。项目没有第三方 Swift 包依赖。聊天入口回放和本机 HTTP 检查还需要 Python 3。
 
 ```bash
 bash build.sh
@@ -13,11 +13,14 @@ bash test.sh ui
 bash test.sh lab
 ```
 
-`bash test.sh` 依次运行以上全部检查。界面测试需要已登录的 macOS 图形会话，无需启动 ChatGPT。构建默认使用本机临时签名。需要稳定的个人签名时，可在自己的环境中指定 `QINGGAI_SIGN_ID`。构建脚本接受一个应用输出路径，若已有同名文件会停止。
+`bash test.sh` 依次运行 `core`、`ui` 和 `lab`。聊天入口回放、工作台窗口操作和本机 HTTP 检查需单独运行。界面测试需要已登录的 macOS 图形会话，无需启动 ChatGPT 或 Codex。构建默认使用本机临时签名。需要稳定的个人签名时，可在自己的环境中指定 `QINGGAI_SIGN_ID`。构建脚本接受一个应用输出路径，若已有同名文件会停止。
 
 | 模块 | 位置 |
 | --- | --- |
-| 应用生命周期、请求和回填 | [App](Sources/App.swift)、[Composer](Sources/Composer.swift) |
+| 聊天入口、会话核对、写入与撤销 | [App](Sources/App.swift)、[ThreadStamp](Sources/ThreadStamp.swift)、[WriteGuard](Sources/WriteGuard.swift) |
+| 两端共用的 SelectionGuard、原生写入和剪贴板 | [Composer](Sources/Composer.swift) |
+| 工作台、选区回填、系统服务 | [Studio](Sources/Studio.swift)、[Star](Sources/Star.swift)、[SelectionService](Sources/SelectionService.swift) |
+| 发送范围、接收模型和确认条件 | [Delivery](Sources/V4Core.swift)、[Disclosure](Sources/Studio.swift) |
 | 读取当前聊天、过滤和选择上文 | [Transcript](Sources/Transcript.swift)、[Context](Sources/Context.swift) |
 | 任务判断、构造请求、检查改写 | [Policy](Sources/Policy.swift)、[Engine](Sources/Engine.swift)、[Audit](Sources/Audit.swift) |
 | 服务配置、钥匙串与请求协议 | [Services](Sources/Services.swift)、[ServiceSettings](Sources/ServiceSettings.swift)、[ModelAPI](Sources/ModelAPI.swift) |
@@ -30,17 +33,30 @@ bash test.sh lab
 ```bash
 bash test.sh semantic      # 语义保留和原文隔离
 bash test.sh replay        # 分别回放 3.6 和 4.0 各 12 组固定改写
-python3 Tests/RetryEntryChecks.py  # 24 组入口与正文及 10 组重试时效，无网络
+python3 Tests/RetryEntryChecks.py  # 73 组入口与请求正文、13 组重试时效及失效反馈
 bash Tests/loopback.sh     # 仅在本机检查 HTTP、复核、重试范围、工作台确认与异常处理
 bash test.sh interaction   # 悬停、拖动和模拟输入框
-bash test.sh deck          # 单次设置和上文选择
-bash test.sh sheet         # 可选，需要 Mac 图形会话，离屏测试 7 条弹窗操作
+bash test.sh deck          # 写入、目标会话、独立剪贴板、单次设置和上文选择
+bash test.sh views         # 工作台编辑、确认、缓存、记录与布局
+bash test.sh sheet         # 19 个离屏窗口操作场景，含 7 个预览弹窗和 12 个工作台操作
 ```
 
-- `core` 还包括 `check`、`quality` 和 `focus`。`ui` 还包括 `mist`、`placement`、`views`。原有 `Tests/*.sh` 是相应分组的便捷入口。
-- 测试构建定义 `QINGGAI_TEST`，关闭主程序入口和真实改写请求。固定样例在 `Tests/*.json`。新检查见 [AnswerBoundaryChecks](Tests/AnswerBoundaryChecks.swift)，包含身份、计价口径、留空与提示适用范围的正反例。请勿用日常聊天替换测试样本。
+- `core` 还包括 `check`、`quality` 和 `focus`。`ui` 还包括 `mist` 和 `placement`。分组见 [test.sh](test.sh)。
+- `test.sh` 与聊天入口回放定义 `QINGGAI_TEST`，关闭主程序入口和真实改写请求。固定样例在 `Tests/*.json`。请用虚构材料。身份、计价口径、留空等见 [AnswerBoundaryChecks](Tests/AnswerBoundaryChecks.swift)。数值、单位、专名和禁令的正反例见 [HardConditionChecks](Tests/HardConditionChecks.swift)。初稿与复核冲突、复核失败和保留原稿的处理见 [FinalDecisionChecks](Tests/FinalDecisionChecks.swift)。
+- [聊天入口回放](Tests/RetryEntryChecks.py) 从 App、Composer 和 Studio 截取实际入口逻辑，使用模拟输入框和固定回包，在真正写入前截停。移动 `SelectionGuard` 或调整函数边界时，请同步核对截取位置。[本机 HTTP 检查](Tests/loopback.sh) 使用 `QINGGAI_LOOPBACK` 和临时回环服务，不连接外部模型。
 - 默认清理临时文件。如需保留演示图，使用 `QINGGAI_TEST_OUTPUT="$PWD/shots" bash test.sh ui`，输出目录须尚未创建。发布前逐张检查，避免带入设置或真实消息。
-- GitHub 的 macOS 检查构建主应用、验证签名、运行核心离线测试并构建动画实验室。修改交互时请另外在本机运行 `bash test.sh ui`。
+- [GitHub 的 macOS 检查](.github/workflows/ci.yml) 构建主应用、验证签名，运行 `core`、`deck` 和 `python3 Tests/RetryEntryChecks.py`，并构建动画实验室。修改工作台时请在本机另跑 `views` 和 `sheet`。修改发送流程时请另跑 `bash Tests/loopback.sh`。
+
+## 回填改动如何验收
+
+| 检查点 | 预期行为 |
+| --- | --- |
+| 默认优化和确认 | 已确认接收模型且没有新增确认条件时，聊天与工作台默认原处替换，不新增截图、访谈或结果确认。按 [Disclosure](Sources/Studio.swift) 核对首次使用一组模型、隐私增强、发送前预览、附加项目资料和重试时接收方或附加内容变化的确认条件。 |
+| 选区 | 用旁文、选区、上文、项目说明各不相同的标记检查首轮和复核正文。只提交选中正文，复核可附初稿。本机需检查整稿中的敏感词、疑似凭据和嵌入对象，以及跨选区的项目保护词。覆盖全选、重复片段、组合字符、换行和拼合后超过 16,000 个 UTF-16 代码单元的情况。 |
+| 写入和撤销 | [WriteChecks](Tests/WriteChecks.swift) 用离屏文本框、模拟按键和独立剪贴板检查写入。兼容粘贴选区时只粘贴替换片段，不能转为全选。整稿回填和撤销可能借用剪贴板写入整稿。隐私优先时不借用，命中保护规则时停止兼容粘贴。连续两次优化后只撤销最近一次。 |
+| 工作台 | [WorkbenchChecks](Tests/WorkbenchChecks.swift) 和 [SheetChecks](Tests/SheetChecks.swift) 检查按钮、星光、⌘↩、焦点与选区变化、原稿保护及撤销。工作台本地回填不借用剪贴板。系统服务的复制返回由用户自行粘贴。 |
+
+离屏测试模拟了部分焦点、辅助功能和模型回包。记录结果时，请将这些测试与真实 ChatGPT 或 Codex 的窗口切换、选区写入和撤销分开。真实宿主验收请用专用空白草稿与虚构内容，无需发送消息。
 
 ## 复现 Build 27 的本机对照
 
@@ -66,7 +82,7 @@ bash Tests/performance.sh "$BUILD26"
 )
 ```
 
-- [本轮记录](docs/v4/Build27.md)说明了用例范围、计数、性能与尚未验证的真实操作。应用启动、回环和实际回答需分开评价。
+- [Build 27 历史记录](docs/v4/Build27.md)说明了当时的用例范围、计数、性能与尚未验证的真实操作。应用启动、回环和实际回答需分开评价。
 
 ## 提交前
 

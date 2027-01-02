@@ -129,7 +129,7 @@ import AppKit
             check(taps == before, "no action on mouse down")
             v.movePress(to: CGPoint(x: initial.x + 3, y: initial.y), release: true, local: local)
             check(
-                taps == before + ([Phase.idle, .manual, .undoable].contains(p) ? 1 : 0),
+                taps == before + ([Phase.idle, .manual, .done, .undoable].contains(p) ? 1 : 0),
                 "click semantics \(p)")
             let old = taps, oldMoves = moves
             let (start, loc) = press()

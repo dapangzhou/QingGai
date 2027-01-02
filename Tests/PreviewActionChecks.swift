@@ -17,7 +17,7 @@ import AppKit
         let settings: [String: Any] = [
             ServiceList.key: try JSONEncoder().encode(ServiceList(profiles: [service], selected: service.id)),
             "v4.privacy": PrivacyLevel.local.rawValue, "v4.routing": 0, "v4.route.review": "",
-            "v4.preview": true, "v4.noClarify": true, "v4.single": false, "v4.mask": false,
+            "v4.preview": true, "v4.single": false, "v4.mask": false,
             "v4.learn": false, "v4.days": 0, "disableProfile3": true, "blockedTerms3": "",
             "noHistory": false, "alwaysHistory": true, "historyScope": 3,
         ]
@@ -128,9 +128,10 @@ import AppKit
             owner.runStar(star)
             try expect(
                 closed() && m.text == edit.text && m.draft == draft && m.starUndo == nil
-                    && m.notice.contains("复用") && !m.notice.contains("工作台原稿已保留")
+                    && m.notice.contains("复用")
+                    && m.notice.contains("工作台原稿已保留") == (linked && write == 2)
                     && owner.returnClipboard == nil && owner.returnExpiry == nil && !Disclosure.allowed(star),
-                "星光收紧为仅优化，不尝试回填或返回")
+                "仅预览不会覆盖，隐私优先不复制返回，后台工作台保留原稿")
         }
         reset(linked: true)
         let selected = try starPreview()
@@ -186,6 +187,30 @@ import AppKit
         try expect(
             owner.studioWindow == nil && owner.returnClipboard == nil && owner.returnExpiry == nil,
             "未打开工作台或启动返回操作")
+
+        // A known route should not trigger another sheet. A cached result exercises the
+        // real button handler without a live key window, AX writes or remote requests.
+        reset()
+        let allowed = try starPreview()
+        m.cancelPreview()
+        var known = settings
+        known["v4.preview"] = false
+        known["review"] = false; known["v4.write"] = 0
+        known[Disclosure.signature(allowed)] = true
+        d.setVolatileDomain(known, forName: domain)
+        try expect(!Disclosure.requiresConfirmation(allowed), "熟悉的接收方不反复确认")
+        try expect(Disclosure.requiresConfirmation(allowed, changed: true), "发送范围变化仍须确认")
+        owner.editorStar()
+        try expect(closed() && m.text == edit.text && m.draft == draft && m.starUndo == nil
+            && m.notice.contains("原稿已保留"), "已确认的普通优化无弹窗，离屏不回填")
+        m.prepare(preview: true)
+        try expect(m.viewPreview && !m.starPreview, "主动预览不改为直接回填")
+        m.cancelPreview()
+        known[Disclosure.signature(allowed)] = false
+        d.setVolatileDomain(known, forName: domain)
+        owner.editorStar()
+        try expect(m.viewPreview && m.starPreview && !m.working, "首次接收方等待授权")
+        m.cancelPreview()
         print("预览确认、星光仅优化和选区来源", checks, "项，失败 0")
     }
 }

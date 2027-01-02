@@ -6,11 +6,13 @@ enum Phase: Int {
         restored, info
     var name: String {
         [
-            "优化提示词", "正在读取上文", "正在优化", "正在复核", "核对内容", "正在回填", "已优化", "再次优化", "请核对改动", "优化失败", "已取消", "正在还原",
+            "优化提示词", "正在读取上文", "正在优化", "正在复核", "核对内容", "正在回填", "已优化", "撤销上次优化", "请核对改动", "优化失败", "已取消", "正在还原",
             "已还原", "保留原稿",
         ][rawValue]
     }
     var canStop: Bool { self == .context || self == .generate || self == .review }
+    // The label collapses after two seconds, but the arrow still does the same thing.
+    var controlPhase: Phase { self == .done ? .undoable : self }
     var processing: Bool { canStop || self == .check || self == .write }
     var success: Bool { self == .done || self == .undoable || self == .restoring || self == .restored }
 }

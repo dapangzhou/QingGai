@@ -111,6 +111,9 @@ import AppKit
             ConversationRoute(host: codex, window: value, webURL: url, webDocument: nil, mode: mode).key
         }
         check(unified(web, .chat) != nil && unified(web, .chat) == unified(native, .chat), "unified ChatGPT")
+        check(unified(web, .work) != nil && unified(web, .work) == unified(native, .work), "work mode chat")
+        check(unified(web, .chat) != unified(web, .work), "distinct work and personal chat identities")
+        check(unified(thread, .work) == nil, "work mode rejects Codex route")
         check(unified(thread, .codex) != nil && unified(thread, .chat) == nil, "stale Codex route")
         check(unified(web, .codex) == nil && unified(web, nil) == nil, "mode required")
         check(unified(web, .chat) != unified(thread, .codex), "same UUID different modes")
@@ -140,9 +143,11 @@ import AppKit
         check(snapshot(Int.max, 1, "") == nil && snapshot(1, Int.max, "") == nil, "overflow")
         check(SelectionGuard(range: nil, text: "", raw: draft) == nil, "missing range")
         check(ChatMode.parse("切换模式，当前模式：ChatGPT") == .chat, "chat mode")
+        check(ChatMode.parse("切换模式，当前模式：ChatGPT 工作") == .work, "work mode")
+        check(ChatMode.work.target == "ChatGPT" && ChatMode.work != .chat, "work uses chat rules only")
         check(ChatMode.parse("切换模式，当前模式：Codex") == .codex, "codex mode")
         check(ChatMode.parse("Switch mode, current mode: ChatGPT") == .chat, "English")
-        for unknown in ["Codex", "询问 ChatGPT", "切换模式，当前模式：Codex Pro", "选择模型", ""] {
+        for unknown in ["ChatGPT 工作", "切换模式，当前模式：ChatGPT 工作区", "切换模式，当前模式：ChatGPT 工作 副本", "Codex", "询问 ChatGPT", "切换模式，当前模式：Codex Pro", "选择模型", ""] {
             check(ChatMode.parse(unknown) == nil, "unknown mode")
         }
         let link = SelectionLink(pid: 8, bundle: codex, source: "原稿", now: 100)

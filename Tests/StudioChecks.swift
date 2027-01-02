@@ -18,7 +18,7 @@ import CryptoKit
         let path = URL(fileURLWithPath: CommandLine.arguments[1])
         for (key, page) in [
             ("studio", 0), ("compare", 0), ("summary", 0), ("questions", 1), ("memory", 2), ("history", 3),
-            ("bench", 5), ("selection", 0), ("clarify", 0),
+            ("bench", 5), ("selection", 0), ("direct", 0),
         ] {
             m.reset(sample, result: output, tab: page)
             precondition(m.link == nil)
@@ -26,7 +26,13 @@ import CryptoKit
                 m.link = SelectionLink(pid: 5, bundle: "com.openai.codex", source: sample)
             }
             m.display = key == "compare" ? 1 : key == "summary" ? 2 : 0
-            if key == "clarify" { m.reset("帮我选购一台电脑"); m.prepare(); precondition(m.quick.count == 2) }
+            if key == "direct" {
+                m.reset(sample)
+                let edit = EditOutcome(text: output, warnings: ["字数变化"], decision: "示例")
+                m.showResult(edit, raw: sample, source: .draft)
+                precondition(m.fillDraft(edit, original: sample, id: m.scope, focused: true, review: false, preview: false))
+                precondition(m.canUndoDraft && !m.showsResult)
+            }
             let host = NSHostingView(rootView: StudioView(owner))
             window.contentView = host
             window.appearance = NSAppearance(named: page == 1 || key == "summary" ? .darkAqua : .aqua)
@@ -51,6 +57,9 @@ import CryptoKit
             print("PASS", key, host.fittingSize)
             window.contentView = nil
         }
+        // The following model fixtures have no active editor. A hosted view may
+        // survive NSWindow teardown until the next AppKit run loop turn.
+        m.draftEditor = nil
         m.reset(sample)
         m.link = SelectionLink(pid: 5, bundle: "com.openai.codex", source: sample)
         m.references = History(turns: [.init(user: "隐藏问题", assistant: "隐藏回答")], label: "测试")
@@ -66,9 +75,9 @@ import CryptoKit
             m.fillDraft(EditOutcome(text: output, warnings: warning ? ["核对"] : [], decision: "测试"),
                 original: sample, id: id, focused: focused, review: review, preview: preview)
         }
-        precondition(!fill(sample) && !fill(output, warning: true) && !fill(output, focused: false))
+        precondition(!fill(sample) && !fill("", warning: true) && !fill(output, focused: false))
         precondition(!fill(output, review: true) && !fill(output, preview: true))
-        precondition(fill(output) && m.draft == output && !fill("重复点击"))
+        precondition(fill(output, warning: true) && m.draft == output && !fill("重复点击"))
         precondition(m.starUndo?.matches(id, draft: output, now: Date().addingTimeInterval(601)) == false)
         m.undoStar()
         precondition(m.draft == sample && m.starUndo == nil)
@@ -78,7 +87,7 @@ import CryptoKit
         precondition(m.draft == "用户后来输入的内容")
         m.reset(sample)
         precondition(!fill(output) && m.starUndo == nil)
-        print("PASS 星光回填、撤销、过期、改稿、失焦、换稿与风险拦截")
+        print("PASS 有文字提示仍回填，支持撤销，过期、改稿、失焦、换稿时停止")
         m.answers["目标"] = "手动录入"
         m.changeProject(nil)
         precondition(
@@ -145,12 +154,15 @@ import CryptoKit
         print("PASS 模型评测分类、耗时、并列、错误与超时均不推荐模型")
         for text in ["请解释 PPT 是什么意思。", "检查报价，不代表我是买方。"] {
             m.reset(text); m.speed = .smart; m.prepare(override: .legacy)
-            precondition(m.quick.isEmpty && m.viewPreview)
+            precondition(m.viewPreview && m.pending != nil)
         }
         m.reset("帮我买一台电脑。"); m.speed = .smart; m.prepare(override: .legacy)
-        precondition(m.quick.count == 2 && !m.viewPreview)
-        m.prepare(skip: true, override: .legacy, star: { _ in fatalError("应停在预览") })
-        precondition(m.quick.isEmpty && m.viewPreview && m.starPreview)
-        print("PASS 工作台日常澄清与星光跳过澄清")
+        precondition(m.page == 0 && m.viewPreview && m.pending != nil)
+        m.cancelPreview()
+        m.prepare(override: .legacy, star: { _ in fatalError("应停在预览") })
+        precondition(m.viewPreview && m.starPreview && m.page == 0 && m.answers.isEmpty)
+        m.cancelPreview(); m.page = 1
+        precondition(m.questions.contains { $0.title == "可接受的价格范围？" })
+        print("PASS 普通入口与星光不自动澄清，主动访谈仍可选预算")
     }
 }

@@ -38,5 +38,7 @@ jobs:
         run: bash test.sh core
       - name: Test editor writes, conversation changes and destination checks
         run: bash test.sh deck
+      - name: Replay chat entry points without a live editor
+        run: python3 Tests/RetryEntryChecks.py
       - name: Build animation lab
         run: bash 动画实验室/build.sh

@@ -40,6 +40,7 @@ struct StudioVersion: Identifiable {
 }
 struct StudioLimits {
     let draftID: UUID?
+    var fragmentDraftID: UUID?
     let turns: TurnMask
     var retry: RetryScope
 
@@ -58,6 +59,17 @@ struct StudioLimits {
     enum Source { case draft, original, result }
     private var pendingSource = Source.draft
     private var pendingForce = false
+    private(set) var pendingTarget: DraftTarget?
+    weak var draftEditor: NSTextView?
+    var selectionRevision = 0
+    var focusRevision = 0
+    #if QINGGAI_TEST
+        // Offline fixtures cannot activate the app or take the user's keyboard focus.
+        var simulateKeyWindow = false
+    #endif
+    var nextDraftSelection: NSRange?
+    @Published var collapsedResult = false
+    var showsResult: Bool { hasResult && !collapsedResult }
     @Published private(set) var resultNote = ""
     private(set) var outcome: EditOutcome?
     private var originID: UUID?
@@ -69,6 +81,7 @@ struct StudioLimits {
     private var changeUndo: (before: String, after: String)?
     private func newResult(_ edit: EditOutcome?, origin: UUID?, start: String? = nil, review: Bool = false) {
         startingText = start ?? edit?.text ?? (text.isEmpty ? nil : text)
+        collapsedResult = false
         reviewSource = review
         outcome = edit; originID = origin; changeUndo = nil; resultID = UUID()
     }
@@ -76,7 +89,10 @@ struct StudioLimits {
     // Normal edits create a new identity. A verified star undo restores the previous one.
     var draftID = UUID()
     @Published private(set) var hasSource = true
-    @Published var page = 0; @Published var expanded = true; @Published var step = 0;
+    @Published var page = 0 {
+        didSet { if oldValue != page { focusRevision &+= 1 } }
+    }
+    @Published var expanded = true; @Published var step = 0;
     @Published var answers = [String: String]()
     @Published var draft = "" {
         didSet {
@@ -84,7 +100,7 @@ struct StudioLimits {
             draftID = UUID()
             if starUndo?.matches(scope, draft: draft) == false { starUndo = nil }
             let dropped = answers.values.contains { !TextPolicy.plain($0).isEmpty }
-            step = 0; answers = [:]; quick = []
+            step = 0; answers = [:]
             notice = ""
             if !direction.isEmpty {
                 direction = ""
@@ -101,7 +117,6 @@ struct StudioLimits {
     }
     @Published var notice = ""
     @Published var direction = ""; @Published var partial = ""; @Published var display = 0
-    @Published var quick = [Question]()
     @Published var viewPreview = false; @Published var previewText = ""
     @Published var working = false
     @Published var target = "通用"; @Published var speed = Speed.current
@@ -137,13 +152,13 @@ struct StudioLimits {
     }
     var hasWork: Bool {
         !draft.isEmpty || !text.isEmpty || !answers.isEmpty || !direction.isEmpty || !log.isEmpty
-            || step > 0 || !quick.isEmpty || starUndo != nil || link != nil || references.count > 0
+            || step > 0 || starUndo != nil || link != nil || references.count > 0
     }
     func needsReplacement(_ seed: String, result: String) -> Bool {
         (!draft.isEmpty && !draft.utf8.elementsEqual(seed.utf8))
             || (!text.isEmpty && !text.utf8.elementsEqual(result.utf8))
             || !answers.isEmpty || !direction.isEmpty || !log.isEmpty || step > 0
-            || !quick.isEmpty || starUndo != nil || link != nil || references.count > 0
+            || starUndo != nil || link != nil || references.count > 0
             || outcome != nil || library.selected != nil
     }
     func importDraft(_ value: String?) {
@@ -161,14 +176,17 @@ struct StudioLimits {
     var resultIsCurrent: Bool {
         hasSource && sameDraft && original.utf8.elementsEqual(confirmedDraft.utf8)
     }
+    // A fragment belongs to a draft for display, never for whole-draft adoption or retry.
+    var currentFragment: Bool { hasSource && limits?.fragmentDraftID == draftID }
     var resultWasEdited: Bool {
         guard let startingText else { return false }
         return !startingText.utf8.elementsEqual(text.utf8)
     }
     var canUndoDraft: Bool {
         starUndo?.matches(scope, draft: draft) == true
-            && answers.values.allSatisfy { TextPolicy.plain($0).isEmpty }
-            && direction.isEmpty && !viewPreview && !working
+            && starUndo?.projectID == library.selected
+            && starUndo?.sameRequirements(answers, direction) == true
+            && !viewPreview && pending == nil && !working && draftEditor?.hasMarkedText() != true
     }
     func answer(_ title: String, _ value: String) {
         guard !working, !viewPreview, pending == nil else { return }
@@ -179,14 +197,14 @@ struct StudioLimits {
         }
     }
     var isFilled: Bool {
-        starUndo?.matches(scope, draft: draft) == true && draft.utf8.elementsEqual(text.utf8)
+        starUndo?.matches(scope, draft: draft) == true && starUndo?.resultID == resultID && !resultWasEdited
     }
     var canAdopt: Bool {
         guard let outcome, outcome.warnings.isEmpty, !working, !viewPreview, pending == nil,
             page == 0, link == nil, direction.isEmpty, !reviewSource, !resultWasEdited, resultIsCurrent,
             !UserDefaults.standard.bool(forKey: "review"),
             UserDefaults.standard.integer(forKey: "v4.write") != 3,
-            !TextPolicy.sameContent(draft, text), !TextPolicy.sameContent(base, text),
+            !unchanged(outcome, source: .draft, raw: base),
             (try? TextPolicy.validate(text)) != nil,
             !Privacy.restricted(
                 text,
@@ -233,14 +251,25 @@ struct StudioLimits {
         return original.utf8.elementsEqual(draft.utf8)
     }
     var assembled: String { input(.draft) }
-    private func input(_ source: Source) -> String {
-        let start: String
+    private func sourceText(_ source: Source) -> String {
         switch source {
-        case .draft: start = confirmedDraft
-        case .result: start = text
-        case .original: start = sameDraft ? confirmedDraft : original
+        case .draft: return confirmedDraft
+        case .result: return text
+        case .original: return sameDraft ? confirmedDraft : original
         }
+    }
+    private func input(_ source: Source) -> String {
+        let start = sourceText(source)
         return direction.isEmpty ? start : start + "\n本次修改要求：" + direction
+    }
+    // A model may echo the whole request, omit the last adjustment, or return only
+    // the editable draft. A selection has no appended interview or adjustment.
+    func unchanged(_ edit: EditOutcome, source: Source, raw: String, fragment: Bool = false) -> Bool {
+        if edit.keepsOriginal || TextPolicy.sameContent(raw, edit.text) { return true }
+        if fragment { return false }
+        if TextPolicy.sameContent(sourceText(source), edit.text) { return true }
+        return (source == .draft || (source == .original && sameDraft))
+            && TextPolicy.sameContent(draft, edit.text)
     }
     private func archiveCurrent() {
         guard hasResult && !text.isEmpty else { return }
@@ -268,22 +297,25 @@ struct StudioLimits {
         if hadDirection { notice += " · 已清除上版的调整要求" }
     }
     func showResult(
-        _ edit: EditOutcome, raw: String, source: Source, packet: Delivery? = nil, cached: Bool = false
+        _ edit: EditOutcome, raw: String, source: Source, packet: Delivery? = nil, cached: Bool = false,
+        fragment: Bool = false
     ) {
         let needsCheck =
             source == .result && (reviewSource || resultWasEdited || outcome?.warnings.isEmpty != true)
         let current = source == .draft || (source == .original && sameDraft)
-        let root = current ? confirmedDraft : (hasSource ? original : text)
-        let sourceID = current ? draftID : (originID ?? limits?.draftID)
+        let root = fragment ? raw : current ? confirmedDraft : (hasSource ? original : text)
+        let sourceID: UUID? = fragment ? nil : current ? draftID : (originID ?? limits?.draftID)
+        let fragmentID = fragment ? draftID : current ? nil : limits?.fragmentDraftID
         let message = ([edit.decision] + edit.warnings).joined(separator: " · ")
         if !text.utf8.elementsEqual(edit.text.utf8) || !base.utf8.elementsEqual(raw.utf8)
             || !original.utf8.elementsEqual(root.utf8) || originID != sourceID || resultNote != message
-            || reviewSource != needsCheck || resultWasEdited
+            || limits?.fragmentDraftID != fragmentID || reviewSource != needsCheck || resultWasEdited
         {
             archiveCurrent()
         }
         text = edit.text; base = raw; original = root; hasSource = true; display = 0
         limits = packet.map { StudioLimits($0, draftID: sourceID) }
+        limits?.fragmentDraftID = fragmentID
         newResult(edit, origin: sourceID, review: needsCheck)
         resultNote = message
         notice = cached ? "已复用刚才的结果，未发起新请求。" : message
@@ -292,9 +324,10 @@ struct StudioLimits {
         job?.cancel(); job = nil; working = false; scope = UUID(); cache.item = nil
         draft = raw; draftID = UUID(); original = raw; text = result; base = raw; page = tab; step = 0;
         direction = ""; log = []
-        answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil;
+        answers = [:]; references = history; notice = ""; partial = ""; sourceDocument = nil;
         link = nil
         pending = nil; pendingSource = .draft; starUndo = nil; starPreview = false
+        pendingTarget = nil; nextDraftSelection = nil
         resultNote = ""; limits = nil; hasSource = true
         newResult(nil, origin: result.isEmpty ? nil : draftID)
         viewPreview = false; previewText = ""; mode = .current; library.selected = nil;
@@ -307,7 +340,7 @@ struct StudioLimits {
             || (hasSource && base.utf8.elementsEqual(draft.utf8) && original.utf8.elementsEqual(draft.utf8))
         original = draft; base = draft; resultNote = ""; display = 0
         limits = nil; newResult(nil, origin: hasSource ? draftID : nil)
-        previewText = ""; pending = nil; pendingSource = .draft; starPreview = false; viewPreview = false
+        cancelPreview()
         notice = "临时版本已清除，当前草稿和结果已保留。"
     }
     func changeProject(_ id: UUID?) {
@@ -328,10 +361,10 @@ struct StudioLimits {
         guard !working, !viewPreview, !TextPolicy.plain(useOriginal ? original : text).isEmpty,
             !useOriginal || hasSource
         else { return }
-        prepare(force: true, skip: true, source: useOriginal ? .original : .result)
+        prepare(force: true, source: useOriginal ? .original : .result)
     }
     func prepare(
-        force: Bool = false, preview: Bool = false, skip: Bool = false, override: ModelService? = nil,
+        force: Bool = false, preview: Bool = false, override: ModelService? = nil,
         source: Source = .draft, star: ((Delivery) -> Void)? = nil
     ) {
         guard !working, !viewPreview, pending == nil else { return }
@@ -343,27 +376,23 @@ struct StudioLimits {
                 references = .empty("上文设置已变化")
             }
             let prior = source == .draft ? nil : limits
-            let h = try prior?.history(allowedHistory) ?? allowedHistory
-            let raw = try TextPolicy.validate(input(source))
-            if !preview && h.count == 0 && Guidance.local(raw) != nil && !force {
-                quick = []; page = 0
-                showResult(.init(text: raw, warnings: [], decision: "原稿已清楚，未调用模型"), raw: raw, source: source)
-                direction = ""
+            let capture = try source == .draft && page == 0 ? DraftTarget(self) : nil
+            let fragment = capture?.fragment
+            let projectTerms = library.book?.terms.components(separatedBy: .newlines).filter { !$0.isEmpty } ?? []
+            try capture?.passage?.validateSource(draft, terms: projectTerms)
+            let h = try fragment == nil ? (prior?.history(allowedHistory) ?? allowedHistory) : .empty("仅选区")
+            let raw = try TextPolicy.validate(fragment ?? input(source))
+            if !preview && !pendingForce && h.count == 0 && Guidance.local(raw) != nil {
+                page = 0
+                notice = "原稿已清楚，未调用模型。"
                 return
             }
-            if page == 0 && !skip && !preview && !UserDefaults.standard.bool(forKey: "v4.noClarify")
-                && confirmedQuestions.isEmpty && h.count == 0 && speed != .quick
-            {
-                quick = Question.ask(raw)
-                if !quick.isEmpty { return }
-            }
-            quick = []
             let delivery = try Delivery(
                 raw, history: h, speed: speed, style: Style.current,
                 service: override ?? ServiceList.load().current, mode: mode, target: target,
                 extra: library.details(library.book, mode),
-                terms: library.book?.terms.components(separatedBy: .newlines) ?? [], forced: override != nil,
-                projectPrivacy: library.book?.privacy, onlyDraft: link != nil,
+                terms: projectTerms, forced: override != nil,
+                projectPrivacy: library.book?.privacy, onlyDraft: link != nil || fragment != nil,
                 retry: prior?.retry, route: override == nil ? .configured : .backup,
                 projectID: library.book?.id)
             var previous = prior?.retry
@@ -371,42 +400,61 @@ struct StudioLimits {
             let differentInput =
                 source != .draft
                 && (prior == nil || !raw.utf8.elementsEqual(TextPolicy.plain(assembled).utf8))
-            if preview || changed || differentInput || (link != nil && star == nil) || h.count > 0
-                || UserDefaults.standard.bool(forKey: "v4.preview")
-                || delivery.needsReviewConfirm || delivery.privacy.enhanced || override != nil
-                || !delivery.guide.supplement.isEmpty || !Disclosure.allowed(delivery)
+            pendingTarget = capture
+            starPreview = star != nil
+            if preview || differentInput || (link != nil && star == nil)
+                || override != nil || Disclosure.requiresConfirmation(delivery, changed: changed)
             {
-                previewText = try delivery.preview(); pending = delivery; starPreview = star != nil;
+                previewText = try delivery.preview(); pending = delivery
                 viewPreview = true; return
             }
             pending = delivery
             if let star { star(delivery) } else { run(delivery) }
-        } catch { notice = error.localizedDescription }
+        } catch { cancelPreview(); notice = error.localizedDescription }
     }
-    func validate(_ packet: Delivery, source: Source, raw: String) throws {
+    func validate(_ packet: Delivery, source: Source, raw: String, capture: DraftTarget? = nil) throws {
         let prior = source == .draft ? nil : limits
+        let fragment = capture?.fragment
         let effective = PrivacyPolicy(
-            mode, project: library.book?.privacy, onlyDraft: link != nil, previous: prior?.retry.privacy)
-        let h = try prior?.history(allowedHistory) ?? allowedHistory
-        guard packet.privacy == effective, packet.speed == speed, packet.style == Style.current,
+            mode, project: library.book?.privacy, onlyDraft: link != nil || fragment != nil,
+            previous: prior?.retry.privacy)
+        let h = try fragment == nil ? (prior?.history(allowedHistory) ?? allowedHistory) : .empty("仅选区")
+        guard capture?.matches(self) != false, packet.privacy == effective, packet.speed == speed, packet.style == Style.current,
             packet.guide.target == target, packet.projectID == library.selected,
-            input(source).utf8.elementsEqual(raw.utf8), packet.selectedTurns == TurnMask(h),
+            (fragment ?? input(source)).utf8.elementsEqual(raw.utf8), packet.selectedTurns == TurnMask(h),
             packet.cap == 1 || !UserDefaults.standard.bool(forKey: "v4.single")
         else { throw Problem("发送范围或设置已变化，请重新预览") }
         try library.validate(packet, project: library.book)
+        try capture?.passage?.validateSource(draft, terms: packet.blocked)
         try packet.validateSettings(reviewing: false)
     }
     func cancelPreview() {
         pending = nil; previewText = ""; pendingSource = .draft; pendingForce = false
-        starPreview = false; viewPreview = false
+        starPreview = false; viewPreview = false; pendingTarget = nil
     }
     func run(_ packet: Delivery, force: Bool? = nil, completion: ((EditOutcome) -> Void)? = nil) {
         guard !working, packet.confirmation == pending?.confirmation else { return }
-        let source = pendingSource, fresh = pendingForce || force == true
+        let source = pendingSource, fresh = pendingForce || force == true, capture = pendingTarget
+        let fragment = capture?.fragment != nil
+        // A direct replacement consumes the adjustment in draft.didSet, only after
+        // fillDraft has saved it for undo. A generated result alone is insufficient.
+        let clearOnResult = !fragment && !(starPreview && completion != nil)
         cancelPreview()
-        let raw = input(source)
+        let raw = capture?.fragment ?? input(source)
+        func publish(_ edit: EditOutcome, cached: Bool = false) -> Bool {
+            guard !unchanged(edit, source: source, raw: raw, fragment: fragment) else {
+                notice = showsResult ? "原稿已保留，结果区仍是上一版。" : "原稿已保留。"
+                return false
+            }
+            showResult(edit, raw: raw, source: source, packet: packet, cached: cached, fragment: fragment)
+            return true
+        }
+        func finish(_ edit: EditOutcome) {
+            completion?(edit)
+            if clearOnResult { direction = "" }
+        }
         do {
-            try validate(packet, source: source, raw: raw)
+            try validate(packet, source: source, raw: raw, capture: capture)
             guard
                 try packet.envelope.restore(packet.envelope.body).utf16.elementsEqual(
                     TextPolicy.plain(raw).utf16)
@@ -416,9 +464,7 @@ struct StudioLimits {
             let key = try LocalCache.digest(packet, scope: scope.uuidString + "|" + raw)
             if !fresh, let cached = try cache.checked(key, for: packet) {
                 page = 0
-                showResult(cached, raw: raw, source: source, packet: packet, cached: true)
-                completion?(cached)
-                direction = ""
+                if publish(cached, cached: true) { finish(cached) }
                 return
             }
             Disclosure.remember(packet)
@@ -431,10 +477,7 @@ struct StudioLimits {
                 defer {
                     if scope == token {
                         working = false; partial = ""; job = nil
-                        if let finished, !Task.isCancelled {
-                            completion?(finished)
-                            direction = ""
-                        }
+                        if let finished, !Task.isCancelled { finish(finished) }
                     }
                 }
                 do {
@@ -443,11 +486,11 @@ struct StudioLimits {
                         service: packet.main, delivery: packet, partial: wantStream ? update : nil,
                         beforeSend: { [weak self] in
                             guard let self, self.scope == token else { throw CancellationError() }
-                            try self.validate(packet, source: source, raw: raw)
+                            try self.validate(packet, source: source, raw: raw, capture: capture)
                         })
                     guard !Task.isCancelled, scope == token else { return }
-                    try validate(packet, source: source, raw: raw)
-                    showResult(edit, raw: raw, source: source, packet: packet)
+                    try validate(packet, source: source, raw: raw, capture: capture)
+                    guard publish(edit) else { return }
                     cache.item = LocalCache.Item(key: key, edit: edit, date: Date())
                     let days = UserDefaults.standard.integer(forKey: "v4.days")
                     if days > 0 && packet.mode == .standard && !packet.privacy.isolated {
@@ -465,6 +508,10 @@ struct StudioLimits {
     }
 }
 enum Disclosure {
+    static func requiresConfirmation(_ packet: Delivery, changed: Bool = false) -> Bool {
+        changed || !allowed(packet) || packet.privacy.enhanced || !packet.supplemental.isEmpty
+            || UserDefaults.standard.bool(forKey: "v4.preview")
+    }
     static func signature(_ p: Delivery) -> String {
         let identities = [p.main, p.review].map { service in
             [service.id.uuidString, (try? service.endpoint().absoluteString) ?? "", service.model].joined(
@@ -516,18 +563,17 @@ struct StudioView: View {
     @State var nextProject: UUID?
     @State var confirmedOpen = false
     @State var intent: PreviewIntent?
-    @FocusState var editingDraft: Bool
+    @State var editingDraft = false
     struct PreviewIntent {
         let packetID: UUID
         let returning, fill: Bool
         let clipboard: Int?
     }
     private var mayFill: Bool {
-        !previewOnly && writeMode != 3 && m.link == nil
+        !previewOnly && writeMode != 3
     }
     private var starTitle: String {
-        if owner.canOfferReturn { return "优化并复制返回" }
-        return mayFill ? "优化并填回工作台" : "仅优化"
+        mayFill ? "优化后直接替换草稿或选中文字，可撤销。" : "当前设置保留草稿，仅显示结果。"
     }
     private var draftEmpty: Bool { TextPolicy.plain(m.draft).isEmpty }
     func selectAction(_ p: Delivery, returning: Bool, fill: Bool = false) {
@@ -547,8 +593,8 @@ struct StudioView: View {
             else {
                 m.cancelPreview(); m.notice = "剪贴板或返回设置已变化，请重新预览。"; return
             }
-            if m.starPreview { owner.runStar(p) } else { owner.optimizeAndReturn(p) }
-        } else if intent.fill && m.starPreview && m.link == nil && mayFill {
+            if m.starPreview { owner.runStar(p, returning: true) } else { owner.optimizeAndReturn(p) }
+        } else if intent.fill && m.starPreview && mayFill {
             owner.runStar(p)
         } else {
             m.run(p)
@@ -641,14 +687,14 @@ struct StudioView: View {
                     }
                     .onChange(of: m.resultID) { _, _ in
                         if m.page == 0 {
-                            proxy.scrollTo(m.isFilled || !m.hasResult ? "draft" : "result", anchor: .top)
+                            proxy.scrollTo(m.showsResult ? "result" : "draft", anchor: .top)
                         }
                     }
                     .onChange(of: m.partial.isEmpty) { _, empty in
                         if !empty && m.page == 0 { proxy.scrollTo("partial", anchor: .top) }
                     }
-                    .onChange(of: m.quick) { _, items in
-                        if !items.isEmpty { proxy.scrollTo("clarify", anchor: .top) }
+                    .onChange(of: m.collapsedResult) { _, closed in
+                        if !closed && m.showsResult && m.page == 0 { proxy.scrollTo("result", anchor: .top) }
                     }
                     .onChange(of: m.starUndo?.after) { _, _ in proxy.scrollTo("draft", anchor: .top) }
                     .onChange(of: m.scope, initial: true) { _, _ in
@@ -670,6 +716,11 @@ struct StudioView: View {
         }.frame(minWidth: 705, minHeight: 510).background(Color(nsColor: .windowBackgroundColor)).tint(
             .indigo
         )
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if let window = note.object as? NSWindow, window === owner.studioWindow {
+                m.focusRevision &+= 1
+            }
+        }
         .confirmationDialog("切换项目会清空当前草稿、结果和访谈。", isPresented: $confirmSwitch) {
             Button("清空并切换", role: .destructive) { m.changeProject(nextProject) }
             Button("取消", role: .cancel) {}
@@ -678,10 +729,11 @@ struct StudioView: View {
             if let p = m.pending {
                 let fill = m.starPreview && mayFill
                 PayloadSheet(
-                    text: m.previewText, overview: DeliveryOverview(p, selection: m.link != nil),
+                    text: m.previewText, overview: DeliveryOverview(
+                        p, selection: m.link != nil || m.pendingTarget?.fragment != nil),
                     dismiss: { m.viewPreview = false },
                     accept: { selectAction(p, returning: false, fill: fill) },
-                    returnAction: owner.canOfferReturn && m.returningFromDraft
+                    returnAction: owner.canOfferReturn && m.returningFromDraft && m.pendingTarget?.fragment == nil
                         ? { selectAction(p, returning: true) } : nil,
                     localStar: fill,
                     excludeHistory: p.history.count > 0
@@ -711,21 +763,28 @@ struct StudioView: View {
             } else {
                 Button("预览发送内容") { m.prepare(preview: true) }.disabled(draftEmpty)
                 Menu {
+                    if m.page == 0 && m.hasResult {
+                        Button(m.showsResult ? "收起结果" : "查看改动") {
+                            if m.collapsedResult && m.hasSource { m.display = 1 }
+                            m.collapsedResult.toggle()
+                        }
+                        Divider()
+                    }
                     Button("配置模型服务…") { owner.configure() }
                     if let fallback = try? Delivery.choose(owner.services.list, nil, "backup") {
                         Button("用备用模型…") { m.prepare(force: true, preview: true, override: fallback) }
                             .disabled(draftEmpty)
                     }
                 } label: {
-                    Label("模型", systemImage: "cpu")
+                    Label("更多", systemImage: "ellipsis.circle")
                 }
-                .fixedSize().help("配置服务或改用备用模型")
+                .fixedSize().help("查看改动、配置服务或改用备用模型")
                 Spacer(minLength: 5)
                 Text("⌘↩").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
-                Button(m.page == 1 ? "生成当前提示词" : m.quick.isEmpty ? "优化草稿" : "继续优化") {
-                    m.prepare(skip: m.page == 1 || !m.quick.isEmpty)
+                Button(m.page == 1 ? "生成当前提示词" : "优化草稿") {
+                    if m.page == 1 { m.prepare() } else { owner.editorStar() }
                 }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
-                    .disabled(draftEmpty).help("生成结果并保留草稿（⌘↩）")
+                    .disabled(draftEmpty).help(m.page == 1 ? "整理访谈回答并生成结果。" : starTitle)
             }
         }
     }
@@ -746,30 +805,23 @@ struct StudioView: View {
                     TimelineView(.explicit([Date.distantPast, undo.created.addingTimeInterval(600)])) {
                         tick in
                         if undo.matches(m.scope, draft: m.draft, now: max(Date(), tick.date)) {
-                            Button("撤销回填") { m.undoStar() }.disabled(!m.canUndoDraft)
+                            Button("撤销") { m.undoStar() }.disabled(!m.canUndoDraft)
                                 .help("10 分钟内，草稿和补充要求未改变时可撤销")
                         }
                     }
                 }
                 if m.page == 0 {
-                    let help = mayFill ? "无风险提示且工作台在前台时，填回工作台草稿，可撤销。" : starTitle
-                    HStack(spacing: 0) {
-                        Button(starTitle) { owner.editorStar() }
-                            .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(.indigo)
-                            .help(help).disabled(draftEmpty)
-                        EditorStar(working: m.working, title: help) { owner.editorStar() }
-                            .frame(width: 48, height: 42)
-                    }
+                    EditorStar(working: m.working, title: starTitle) { owner.editorStar() }
+                        .frame(width: 48, height: 42)
                 }
             }
-            TextEditor(text: $m.draft).focused($editingDraft).font(.system(size: 14))
-                .accessibilityLabel("草稿").scrollContentBackground(.hidden)
+            DraftEditor(model: m, focused: $editingDraft)
                 .overlay(alignment: .topLeading) {
                     if m.draft.isEmpty {
                         Text("输入问题，或按 ⌘V 粘贴草稿…").foregroundStyle(.secondary).padding(.leading, 6)
                             .allowsHitTesting(false)
                     }
-                }.frame(height: m.page == 0 && !m.hasResult && m.quick.isEmpty ? 150 : 82)
+                }.frame(height: m.page == 0 && !m.showsResult ? 150 : 82)
                 .padding(10).background(Color.primary.opacity(0.043), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12).stroke(
@@ -806,7 +858,7 @@ struct StudioView: View {
                     Button("排除") { m.references = .empty("已排除") }
                 }
             }
-            if m.page == 0 && m.quick.isEmpty && !m.answers.isEmpty {
+            if m.page == 0 && !m.answers.isEmpty {
                 let qs = m.confirmedQuestions
                 if !qs.isEmpty {
                     DisclosureGroup("随草稿发送的补充要求 · \(qs.count) 项", isExpanded: $confirmedOpen) {
@@ -836,7 +888,7 @@ struct StudioView: View {
                 Spacer()
                 Button("复制草稿并返回") { owner.copyAndReturn(m.draft) }
                     .disabled(m.working || m.draft == link.source || draftEmpty)
-                if !m.text.isEmpty {
+                if m.showsResult && !m.text.isEmpty && m.text != m.draft {
                     Button("复制改写并返回") { owner.copyAndReturn(m.text) }
                         .disabled(m.working || m.text == link.source || !m.resultIsCurrent)
                 }
@@ -848,30 +900,11 @@ struct StudioView: View {
                 Text(verbatim: m.partial).foregroundStyle(.secondary)
             }.id("partial")
         }
-        if !m.quick.isEmpty {
-            HStack {
-                Text("补充要求").font(.headline)
-                Text("留空的项目不会加入草稿").foregroundStyle(.secondary).font(.callout)
-                Spacer()
-                Button("跳过澄清") {
-                    for q in m.quick { m.answer(q.title, "") }
-                    m.prepare(skip: true)
-                }.disabled(m.working)
-            }.id("clarify")
-            ForEach(m.quick) { q in QuestionCard(q: q, answer: answer(q)).disabled(m.working) }
-        }
-        if m.hasResult {
+        if m.showsResult {
             Divider()
             StudioResult(m: m, library: library).id("result")
-        } else if m.quick.isEmpty && !m.working && m.link == nil {
-            HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "square.on.square").foregroundStyle(.indigo)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("「优化草稿」会保留原稿，方便对照。")
-                    Text(mayFill ? "想直接替换草稿，点右上角的星光。回填后可撤销。" : "当前设置保留原稿，生成后可手动复制。")
-                        .foregroundStyle(.secondary)
-                }.font(.callout)
-            }.padding(.top, 7)
+        } else if !m.hasResult && !m.working && m.link == nil {
+            Text(starTitle).font(.callout).foregroundStyle(.secondary)
         }
         if !library.suggestion.isEmpty {
             HStack {
@@ -904,7 +937,7 @@ struct StudioView: View {
             }.disabled(draftEmpty)
             Spacer()
             Button(idx + 1 == qs.count ? "整理需求" : "下一步") {
-                if idx + 1 == qs.count { m.prepare(skip: true) } else { m.step = idx + 1 }
+                if idx + 1 == qs.count { m.prepare() } else { m.step = idx + 1 }
             }
         }
         ForEach(qs.indices, id: \.self) { i in

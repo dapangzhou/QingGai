@@ -88,9 +88,170 @@ import Foundation
             ("听歌一定能提高效率吗？分析一下。", "不展开指标清单", true),
             ("听歌一定能提高效率吗？深入分析一下。", "不展开指标清单", false),
             ("请证明这个命题并给出详细推导。", "不展开指标清单", false),
+            ("帮我拟一份周日读书会通知。", "只说星期时不指定哪一周", true),
+            ("请写一则星期五的活动公告，场地待定。", "只说星期时不指定哪一周", true),
+            ("拟一份通知，地点未定。", "只说星期时不指定哪一周", false),
+            ("解释“请写一份周日活动通知”是什么意思。", "只说星期时不指定哪一周", false),
+            ("周日别写通知，请列一份清单。", "只说星期时不指定哪一周", false),
+            ("写一篇周日收到通知的虚构故事。", "只说星期时不指定哪一周", false),
+            ("每项说明改哪里、怎么改、如何验证效果。", "保留逐项验证", true),
+            ("请逐项列明修改方法和验收方式。", "保留逐项验证", true),
+            ("每个问题写清改哪里、怎么改、怎么验。", "保留逐项验证", true),
+            ("每项说明怎样验。", "保留逐项验证", true),
+            ("无需逐条写清怎么验。", "保留逐项验证", false),
+            ("每项不用写怎么验。", "保留逐项验证", false),
+            ("评估方案，先判断是否达标，再列问题。每项给出改法和验法，没写的标为未知。", "按目标原口径核对", true),
+            ("审阅说明，先判断能否达到目标，再列出问题。每个问题写清怎么验，信息不足请标明。", "按目标原口径核对", true),
+            ("请审阅说明，先给结论，再列问题。每项写位置和验法。", "按目标原口径核对", false),
+            ("评估方案，先判断是否达标，再列问题。每项给出改法，最后统一验证，未知要标明。", "按目标原口径核对", false),
+            ("转述“评估方案，先判断是否达标，再列问题。每项给出验法，未知要标明。”", "按目标原口径核对", false),
+            ("按优先级给建议，最后统一验证。", "保留逐项验证", false),
+            ("每项写清改动，统一验收。", "保留逐项验证", false),
+            ("是否值得逐项验证？", "保留逐项验证", false),
+            ("每项都需要验证吗？", "保留逐项验证", false),
+            ("无需逐项验证，只说明原因。", "保留逐项验证", false),
+            ("解释“逐项说明验收方法”。", "保留逐项验证", false),
         ] {
             let request = try body(text)
             check(request.contains(hint) == wanted, "适用范围 " + text)
+        }
+        let empty = History.empty("离线")
+        // Only the editor's instructions change. The outgoing draft still contains the
+        // same masked source, including any explicit request to explain the ordering.
+        let order = "审阅顺序已明确", restate = "保留请求、素材和限制"
+        for (query, hint) in [
+            ("审阅“远星”的简介是否达到目标，先给结论和依据，再列问题。“只在本机运行。”", order),
+            ("评估这份设计，先判断是否达标，再按优先级给建议。每项写出改法和验证方式，没写的标为未知。", order),
+            ("请检查文档，先给结论，然后列问题，并说明排序理由。", order),
+            ("每次进入页面都弹出引导，完全没必要。想看时自己点开就行。帮我把这段意见简短说清楚，不加要求。", restate),
+            ("请用一句话转述下面的意见。“允许自行选择。”", restate),
+            ("将这句反馈简洁表达出来，保留条件。", restate),
+            ("请分析这份设计，还有哪些思路？", ""),
+            ("请审阅现有方案，帮我补充验证思路。", ""),
+            ("先评估工作量，再给计划。", ""),
+            ("不用审阅，先给结论，再列问题。", ""),
+            ("请解释“审阅时先下结论，再列建议”的意思。", ""),
+            ("请简短解释原因，别改写原文。", ""),
+            ("简短讨论“把意见讲清楚”的含义。", ""),
+            ("帮我把这道题讲清楚，详细说明过程。", ""),
+        ] {
+            let source = Material(query)
+            for review: String? in [nil, source.masked] {
+                let req = try Engine.request(query, style: .smart, key: "offline", id: UUID(), review: review)
+                let payload = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String: Any]
+                let messages = payload["messages"] as! [[String: String]]
+                let system = messages[0]["content"]!, input = messages[1]["content"]!
+                let current = review == nil ? input :
+                    (try JSONSerialization.jsonObject(with: Data(input.utf8)) as! [String: Any])["current_draft"] as! String
+                check(source.restore(current) == query, "任务、名称与材料可原样还原 " + query)
+                check(system.contains(order) == (hint == order) && system.contains(restate) == (hint == restate),
+                      "只对明确的审阅或简短转述收紧扩写 " + query)
+                check(system.contains("默认主动补全") == hint.isEmpty, "保留开放任务的原有能力 " + query)
+                if !hint.isEmpty {
+                    check(!system.contains("选出容易漏掉") && !system.contains("可补充有区分度")
+                          && !system.contains("设计或安排任务优先"), "避免同时要求扩写 " + query)
+                    check(system.contains("删去擅加的要求") == (review != nil), "只在已有复核时核对加项 " + query)
+                }
+            }
+        }
+        check(Intent("规划两种路线并对比，重点看耗时，做一张表。").tasks.contains(.plan), "保留规划路线任务")
+        for (query, focused) in [
+            ("嗯那个帮我比较一下跑步和游泳，主要想看看对膝盖的影响和场地要求，做成表格就行。", true),
+            ("表格对比两种帐篷，重点看重量、容量。", true),
+            ("呃，帮我对比一下纸书和电子书，重点看看做笔记和携带，列个表。", true),
+            ("对比两种路线，重点看换乘次数，做一张表。", true),
+            ("比较两款灯，主要看亮度，排成表。", true),
+            ("对比两种行程，主要看耗时，列个表也可补充其他方面。", false),
+            ("比较两组，重点看表演，做个表情。", false),
+            ("只按油耗和价格比较甲乙，用两句话。", true),
+            ("从维护和寿命两个方面对比甲乙，分点说。", true),
+            ("对比两套设计，主要关心用料，做成表格。", true),
+            ("表格对比甲乙，重点看续航，不要补充别的。", true),
+            ("用表格比较甲乙。", false),
+            ("比较两个版本，主要看速度。", false),
+            ("用表格比较两款，主要想看有什么区别。", false),
+            ("用表格比较两款，不用重点看速度。", false),
+            ("用表格比较“只看速度”和“只看成本”。", false),
+            ("表格对比甲乙，重点看续航，补充有用维度。", false),
+            ("表格比较甲乙，主要看容量，也可谈其他方面。", false),
+            ("比较两款屏幕，主要看尺寸，顺便说说分辨率，分点。", false),
+        ] {
+            let plan = Plan.build(query, style: .smart, speed: .smart)
+            check(plan.compactComparison && plan.focusedComparison == focused, "保留短比较原有路径 " + query)
+            for review: String? in [nil, Material(query).masked] {
+                let req = try Engine.request(query, style: .smart, key: "offline", id: UUID(), review: review)
+                let payload = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String: Any]
+                let system = (payload["messages"] as! [[String: String]])[0]["content"]!
+                check(system.contains("不把重点改成唯一限制") == focused, "已指定重点和格式 " + query)
+                check(system.contains("少数比较维度") != focused && system.contains("默认主动补全") != focused,
+                      "开放比较继续允许补充 " + query)
+                check(!system.contains("设计或安排任务优先") && system.contains("删去擅加的要求") == (review != nil && focused),
+                      "首轮和已有复核保持同一口径 " + query)
+            }
+        }
+        for (before, after) in [
+            ("周日", "本周日"), ("周日", "这周日"), ("本周日", "本周一"), ("下周四", "下周三"),
+            ("下周日", "周日"), ("周二", "每周二"), ("星期三", "下个星期三"), ("上星期五", "上星期六"),
+        ] {
+            let ask = "拟一份\(before)交流会通知，联系人和电话留空。"
+            let changed = "请拟一份\(after)交流会通知，联系人和电话留空。"
+            check(!Audit.reasons(ask, changed, history: empty).isEmpty, "日期不能改变 " + after)
+            check(Audit.reasons(ask, "请" + ask, history: empty).isEmpty, "日期原样保留 " + before)
+        }
+        let follow = "按刚才的更正写通知，联系人和电话都留空。"
+        let early = Turn(user: "请拟一份交流会通知，原定周六。", assistant: "可安排在本周六。")
+        let later = Turn(user: "日子更正为周日，场地未定。", assistant: "建议本周日在东厅举行。")
+        let selected = History(turns: [early, later], label: "模拟")
+        let reminder = "只说星期时不指定哪一周"
+        let latest = "请拟一份周日交流会通知，联系人和电话都留空。"
+        for (query, turns, wanted) in [
+            (follow, [early, later], true),
+            (follow, [Turn(user: "改为星期五。", assistant: "")], true),
+            (follow, [], false),
+            (follow, [Turn(user: "场地未定。", assistant: "可以周日举行。")], false),
+            (follow, [Turn(user: "请解释“周日”这个词。", assistant: "")], false),
+            (follow, [early, later, Turn(user: "日期先留空。", assistant: "")], false),
+            ("新话题，拟一份会议公告。", [early, later], false),
+            ("按刚才的更正写通知，日期改为明天。", [early, later], false),
+            ("请按刚才的更正列出待办事项。", [early, later], false),
+        ] {
+            let h = History(turns: turns, label: "离线")
+            for review: String? in [nil, latest] {
+                let req = try Engine.request(query, style: .smart, key: "offline", id: UUID(), history: h, review: review)
+                let body = String(decoding: req.httpBody!, as: UTF8.self)
+                check(body.contains(reminder) == wanted, "按已选用户轮次核对时间 " + query)
+            }
+        }
+        check(Audit.reasons(follow, latest, history: selected).isEmpty, "沿用用户最近更正的星期")
+        for date in ["周六", "本周日", "这周日", "每周日", "下周日"] {
+            let edit = latest.replacingOccurrences(of: "周日", with: date)
+            check(!Audit.reasons(follow, edit, history: selected).isEmpty, "不恢复旧值或采用助手推定的周次 " + date)
+        }
+        let instructions = "请审阅现有内容，按优先级给出建议，每项说明改哪里、怎么改、如何验证效果。信息不足处明确标出，不要猜测。"
+        let merged = instructions.replacingOccurrences(of: "、如何验证效果", with: "，最后统一验证效果")
+        let restored = instructions.replacingOccurrences(of: "每项说明", with: "逐项列明")
+        check(RequestChecks.notes(instructions, merged).contains { $0.contains("各项对应") }, "不能用总验证替代分项验证")
+        check(RequestChecks.notes(instructions, restored).isEmpty, "逐项关系不变")
+        let narrowed = instructions.replacingOccurrences(of: "信息不足", with: "目标或依据信息不足")
+        let announcement = "请拟一份周日交流会通知，场地未定，暂不发布，联系人和电话留空。"
+        for (source, bad, better) in [
+            (instructions, merged, restored),
+            (instructions, narrowed, restored),
+            (announcement, announcement.replacingOccurrences(of: "周日", with: "本周日"), String(announcement.dropFirst())),
+        ] {
+            var calls = 0
+            let result = try await Engine.pipeline(source, style: .smart, history: empty, speed: .smart) { candidate in
+                calls += 1
+                return candidate == nil ? bad : "REVISE\n" + better
+            }
+            check(result.text == better && calls == 2 && result.warnings.isEmpty, "复核修正 " + bad + result.warnings.joined())
+            let single = try await Engine.pipeline(
+                source, style: .smart, history: empty, speed: .smart, maxCalls: 1
+            ) { candidate in
+                precondition(candidate == nil)
+                return bad
+            }
+            check(single.text == bad && !single.warnings.isEmpty, "保留有效结果和本机判断，不追加调用 " + bad)
         }
         let blankPair = BlankFields("物品名和凭证日期留空。")
         for (text, expected) in [

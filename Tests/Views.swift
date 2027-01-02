@@ -2,6 +2,23 @@ import SwiftUI
 import AppKit
 @main @MainActor enum Views {
     static func main() {
+        func release(_ tag: String, _ flags: String = "", status: Int = 200) -> StableRelease? {
+            let data = Data("{\"tag_name\":\"\(tag)\"\(flags)}".utf8)
+            return try? StableRelease.parse(data, status: status)
+        }
+        for previous in ["4.0.4", "4.0.5", "3.7.1"] {
+            precondition(release("v4.0.6")?.newer(than: previous) == true)
+        }
+        precondition(release("4.0.6")?.newer(than: "4.0.6") == false)
+        precondition(release("v4.0.6")?.newer(than: "4.0.10") == false)
+        precondition(release("v4.0.10")?.newer(than: "4.0.9") == true)
+        precondition(release("v4.0.6", ",\"prerelease\":true") == nil)
+        precondition(release("v4.0.6", ",\"draft\":true") == nil)
+        precondition(release("v4.0.6", status: 503) == nil)
+        for tag in ["v4.0.6-rc1", "v4.0.6\\n", "v4", "vv4.0.6", "v4.0.6/"] {
+            precondition(release(tag) == nil)
+        }
+        print("PASS 稳定版识别与数值比较")
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         let owner = QingGai()

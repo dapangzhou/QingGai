@@ -30,14 +30,15 @@ struct ConversationRoute: Equatable {
             : sources.compactMap { $0 }
         // Accept a ChatGPT address in the unified host only with a positive mode match.
         // Keep distinct namespaces even for an identical UUID.
-        let unifiedChat = host == "com.openai.codex" && mode == .chat
+        let unifiedChat = host == "com.openai.codex" && (mode == .chat || mode == .work)
         let format = unifiedChat ? "com.openai.chat" : host
         let ids = present.compactMap { Self.parse($0, for: format) }
         // A stale window document and a web area in transition must not outvote each other.
         guard ids.count == present.count, Set(ids).count == 1, let id = ids.first,
             !(host == "com.openai.chat" && mode == .codex)
         else { key = nil; return }
-        key = unifiedChat ? host + "/" + id : id
+        let prefix = mode == .work ? "/work/" : "/"
+        key = unifiedChat ? host + prefix + id : id
     }
 
     // If transcript classes change, only an explicit composer inside an identified
@@ -75,7 +76,9 @@ struct ConversationRoute: Equatable {
 
 // Mode selects the address format and rewrite target. It never identifies a conversation by itself.
 enum ChatMode: String {
-    case chat = "ChatGPT", codex = "Codex"
+    // Keep the exact observed workspace label distinct across focus and route checks.
+    case chat = "ChatGPT", work = "ChatGPT 工作", codex = "Codex"
+    var target: String { self == .work ? ChatMode.chat.rawValue : rawValue }
 
     static func parse(_ label: String) -> ChatMode? {
         for prefix in ["切换模式，当前模式：", "Switch mode, current mode:", "Switch mode, current mode is "] {
@@ -205,7 +208,7 @@ struct LiveTranscript<Node: Equatable>: Equatable {
 struct ThreadStamp {
     let composer: Composer
     private let mode: ChatMode?
-    var target: String { mode?.rawValue ?? "通用" }
+    var target: String { mode?.target ?? "通用" }
     private let container: AXUIElement?
     private let route: ConversationRoute
     private let web: AXUIElement?

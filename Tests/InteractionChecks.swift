@@ -95,10 +95,22 @@ import AppKit
         wait(0.39); press(point(.stop), inBar: true)
         check(demo.state.phase == .cancelled, "stop only on square")
         star.setNear(false); demo.choose(2)
-        let t = demo.state.verified
         try save("success")
+        check(bar.content.actions == [.undo] && bar.active, "only undo on completion")
+        check(star.lastAX == "撤销上次优化" && star.toolTip == star.lastAX, "undo action and tooltip")
+        check(star.check.isHidden && !star.center.isHidden && star.spectrum.opacity == 0, "single undo arrow")
         star.acceptedAt = -Double.infinity
-        press(mid); check(demo.state.phase == .done && star.primary(.done) == nil, "success not clickable")
+        press(mid)
+        check(demo.state.phase == .restored && !demo.history, "immediate undo on the arrow")
+        check(!star.accessibilityPerformPress(), "no additional undo after restoring")
+        demo.choose(2)
+        check(star.accessibilityPerformPress() && !demo.history, "accessible undo")
+        demo.choose(2)
+        star.acceptedAt = -Double.infinity
+        press(point(.undo), inBar: true)
+        check(demo.state.phase == .restored && !demo.history, "immediate undo on the label")
+        demo.choose(2)
+        let t = demo.state.verified
         for effects in [0, 1, 2] {
             for celebrate in [false, true] {
                 let settings = MistOptions(effects: effects, celebrate: celebrate)
@@ -112,21 +124,25 @@ import AppKit
             }
         }
         star.drawAt(t + 2.2)
-        check(star.primary(star.visiblePhase) == .optimize, "main remains optimize at 2s")
+        check(star.primary(star.visiblePhase) == .undo, "compact arrow undoes at 2s")
+        check(bar.dock == nil && star.lastAX == "撤销上次优化", "collapsed undo label")
         var gesture = PointerPress(
-            start: .zero, phase: .undoable, started: t, action: .undo, fromBar: false, locked: false)
+            start: .zero, phase: .done, started: t, action: .undo, fromBar: false, locked: false)
         gesture.sample(.zero)
+        check(gesture.accepts(.undoable, started: t, action: .undo, onBar: false), "same arrow across 2s")
+        check(!gesture.accepts(.undoable, started: t + 1, action: .undo, onBar: false), "no cross-run undo")
         star.drawAt(t + 8.01)
         check(
             !gesture.accepts(
                 star.visiblePhase, started: t, action: star.primary(star.visiblePhase), onBar: false),
             "8s hold no click")
         check(star.primary(star.visiblePhase) == .optimize, "optimize after 8s")
+        check(star.toolTip != "撤销上次优化" && star.lastAX == "优化提示词", "undo label expires")
         demo.choose(2); star.setNear(true); star.drawAt(Timing.now + 2.5)
         check(!star.toolsOpen, "stationary cursor after success")
         demo.state.verified = Timing.now - 4; star.show(demo.state, settings: light)
         star.setNear(false); star.setNear(true); star.reveal()
-        check(bar.content.actions == [.undo, .compare, .again, .more] && bar.active, "undo actions")
+        check(bar.content.actions == [.undo] && bar.active, "hover exposes only undo")
         try save("undo-tools")
         star.acceptedAt = -Double.infinity; press(point(.undo), inBar: true)
         check(demo.state.phase == .restored && !demo.history, "restore")
@@ -166,7 +182,7 @@ import AppKit
         demo.choose(2)
         check(star.visiblePhase == .done, "wall clock success")
         wait(2.12)
-        check(star.visiblePhase == .undoable && star.primary(star.visiblePhase) == .optimize, "wall clock 2s")
+        check(star.visiblePhase == .undoable && star.primary(star.visiblePhase) == .undo, "wall clock 2s")
         star.setNear(true); wait(0.69)
         check(star.toolsOpen && bar.active, "live hover")
         wait(1.30)

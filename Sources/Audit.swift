@@ -6,12 +6,13 @@ private enum ShortBan {
     private static let clause = try! NSRegularExpression(
         pattern:
             #"(?m)(^|[，,。！？!?；;：:])\h*(?:但(?:是)?|也|并且|并|且)?(?:请你?)?(先|暂时|尽量|最好|绝对)?(别|不要)"#
-            + #"(?:(猜测?)|((?:给出?|提供|列出)操作步骤)|((?:替我|代我|帮我)(?:选择?|[作做](?:出)?选择)))"#
+            + #"(?:(猜测?)|((?:给出?|提供|列出)操作步骤)|((?:替我|代我|帮我)(?:选择?|[作做](?:出)?选择))|("#
+            + RequestText.recurringAction + "))"
             + #"(?=\h*(?:[，,。！!；;]|$))"#)
 
     static func compare(_ text: String) -> (text: String, keys: [String]) {
         guard (text.contains("别") || text.contains("不要")),
-            text.contains("猜") || text.contains("步骤") || text.contains("选")
+            text.contains("猜") || text.contains("步骤") || text.contains("选") || text.contains("每次")
         else { return (text, []) }
         let range = NSRange(text.startIndex..., in: text)
         let matches = clause.matches(in: text, range: range)
@@ -22,8 +23,11 @@ private enum ShortBan {
         for m in matches {
             let timing = m.range(at: 2)
             let qualifier = timing.location == NSNotFound ? "" : original.substring(with: timing)
-            let action = m.range(at: 4).location != NSNotFound ? "猜测"
-                : m.range(at: 5).location != NSNotFound ? "给操作步骤" : "替我选择"
+            let action: String
+            if m.range(at: 4).location != NSNotFound { action = "猜测" }
+            else if m.range(at: 5).location != NSNotFound { action = "给操作步骤" }
+            else if m.range(at: 6).location != NSNotFound { action = "替我选择" }
+            else { action = original.substring(with: m.range(at: 7)) }
             keys.append(qualifier + action)
         }
         // The matched actions have their own ordered keys. Do not double-count them as
@@ -33,26 +37,86 @@ private enum ShortBan {
         }
         return (facts as String, keys)
     }
+
+    // Only direct, complete instructions can reverse an explicit ban. Include
+    // the object in the key. Questions, conditions and descriptions do not qualify.
+    private static let direct = try! NSRegularExpression(
+        pattern: #"(?m)(?:^|[，,。！!；;])\h*(?:但(?:是)?|然后|最后|并且|同时|并|再|也|且)?(?:请你?)?"#
+            + #"(?:在?([\p{Han}A-Za-z0-9 ]{1,24}?(?:之前|之后|前|时|后|期间)))?"#
+            + #"(先别|先不要|暂时?不|先不|不要|不得|禁止|不许|严禁|不能|不可|切勿|别|勿|不)?(?:请|直接|立即|现在|马上|务必|一并|完整|适当|顺便){0,3}"#
+            + #"((?:替我|代我|帮我)(?:选择?|选定|[作做](?:出)?(?:选择|决定))|猜测?|(?:给出?|列出|提供)操作步骤|"#
+            + RequestText.recurringAction
+            + #"|(?:(?:对外)?发(?:送|出|布)?|删(?:除|掉)?|移除|修改|改动|提交|部署|执行|转发|提及|公开|添加|增加|新增|补充|使用|展示|显示|输出|联系|上传|支付|付款|下单|购买)[\p{Han}A-Za-z0-9 ]{0,40})"#
+            + #"\h*(?=$|[，,。！!；;])"#)
+    private struct Command: Hashable {
+        let when: String, action: String
+    }
+    static func reversed(_ source: String, _ result: String) -> Bool {
+        guard source.contains("不") || source.contains("别") || source.contains("禁")
+            || source.contains("勿") || source.contains("完全没") else { return false }
+        guard !Fit.contains(result, "如果|假如|若|只有|确认后|同意后|批准后|授权后|允许后|是否|能否") else { return false }
+        func commands(_ raw: String) -> (no: Set<Command>, yes: Set<Command>) {
+            let text = RequestText.explicitFrequency(raw)
+            let ns = text as NSString
+            var no = Set<Command>(), yes = Set<Command>()
+            for match in direct.matches(in: text, range: NSRange(location: 0, length: ns.length)).prefix(128) {
+                let context = match.range(at: 1)
+                let when = context.location == NSNotFound ? "" : ns.substring(with: context)
+                var key = ns.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
+                if key.hasPrefix("替我") || key.hasPrefix("代我") || key.hasPrefix("帮我") { key = "替我选择" }
+                else if key == "猜" { key = "猜测" }
+                else if key.hasSuffix("操作步骤") && !key.hasPrefix("每次") { key = "给操作步骤" }
+                else if key == "发" || key == "发出" { key = "发送" }
+                else if key.hasPrefix("删掉") || key.hasPrefix("移除") { key = "删除" + key.dropFirst(2) }
+                if key.contains("的") {
+                    key = key.replacingOccurrences(of: #"(原有|已有|现有|新)的"#, with: "$1", options: .regularExpression)
+                }
+                let command = Command(when: when, action: key)
+                if match.range(at: 2).location == NSNotFound { yes.insert(command) } else { no.insert(command) }
+            }
+            return (no, yes)
+        }
+        let old = commands(source)
+        guard !old.no.isEmpty else { return false }
+        let added = commands(result).yes.subtracting(old.yes)
+        if !added.isDisjoint(with: old.no) { return true }
+        // "使用 X 来做 Y" still requires X. Avoid prefix matches on extended
+        // object names or on other verbs such as 删除文件 and 删除文件名.
+        return old.no.contains { ban in
+            guard ban.action.hasPrefix("使用"), ban.action.count >= 4 else { return false }
+            return added.contains { command in
+                guard command.when == ban.when && command.action.hasPrefix(ban.action) else { return false }
+                let tail = command.action.dropFirst(ban.action.count)
+                return ["来", "作为", "用于", "进行", "分隔", "替代", "代替", "连接"].contains { tail.hasPrefix($0) }
+            }
+        }
+    }
 }
 
 enum Audit {
     static let idPattern =
         #"(?i)(?<![a-z0-9])(?=[a-z0-9._/+~-]*[0-9])(?=[a-z0-9._/+~-]*[a-z])[a-z0-9]+(?:[._/+~-][a-z0-9]+)*(?![a-z0-9])"#
+    fileprivate static let units =
+        #"个工作日|工作日|自然日|日历天|个自然日|万美[金元]|万元|万块|万套|万件|万次|亿元|美元|人民币|欧元|英镑|日元|港币|美金|平方毫米|毫米|厘米|微米|小时|分钟|公斤|个月|(?:[kMGTµμm]?(?:Wh|Ah|W|Hz|V|A|Pa|J|Ω|B|bit|L))(?![a-z])|mm²|mm³|mm|cm|km|μm|µm|kg|mpa|gpa|bar|°c|usd|rmb|cny|eur|pcs|hrc|[%％‰℃°元万亿年天日周月时点秒吨克米套件个张台模次页岁倍支块套穴腔只人字条]|[mg]"#
     static let quantity =
-        #"(?i)(?:USD|CNY|RMB|EUR|JPY|HKD|美元|人民币|欧元|日元|[¥￥$€])?\h*[±+−-]?\h*\d+(?:,\d{3})*(?:[.]\d+)?(?:[-/:]\d+){0,2}\h*(?:个工作日|工作日|自然日|日历天|个自然日|万美[金元]|万元|万块|万套|万件|万次|亿元|美元|人民币|欧元|英镑|日元|港币|美金|平方毫米|毫米|厘米|微米|小时|分钟|公斤|个月|(?:[kMGTµμm]?(?:Wh|Ah|W|Hz|V|A|Pa|J|Ω|B|bit|L))(?![a-z])|mm²|mm³|mm|cm|km|μm|µm|kg|mpa|gpa|bar|°c|usd|rmb|cny|eur|pcs|hrc|[%％‰℃°元万亿年天日周月时点秒吨克米套件个张台模次页岁倍支块套穴腔只人字条]|[mg])?"#
+        #"(?i)(?:USD|CNY|RMB|EUR|JPY|HKD|美元|人民币|欧元|日元|[¥￥$€])?\h*[±+−-]?\h*\d+(?:,\d{3})*(?:[.]\d+)?(?:[-/:]\d+){0,2}\h*(?:"# + units + #")?"#
     // A plain filename can only start at the beginning of this run. Retrying at every
     // letter of an unbroken ASCII identifier turns a missing suffix into quadratic work.
     // Keep the independent absolute-path / URL branch searchable from any position.
     static let path =
         #"(?:https?://|~/|/(?:Users|tmp|opt|Volumes|Applications|var|Library)/|[A-Za-z]:\\)[^\s，。！？；、）)】”]+|(?<![A-Za-z0-9_./-])[A-Za-z0-9_./-]+\.(?i:swift|stp|step|dwg|dxf|sldprt|prt|pdf|xlsx?|docx?|pptx?|py|md|txt|json)\b"#
+    // Keep the weekday attached to its qualifier. Matching just 本周 first would
+    // hide a change from 本周一 to 本周五. Bare 周一 does not identify a specific week.
+    static let weekday = #"(?:周|星期|礼拜)[一二三四五六日天]"#
     static let conditions =
-        #"不含税|未含税|未税|税前|不包税|不含增值税|含增值税|含税|包税|税后|不含运费|含运费|不含安装|含安装|不包邮|包邮|不低于|不超过|不得超过|低于|高于|至少|至多|不少于|不高于|小于|大于|以内|以上|以下|之前|之后|以前|以后|不得|禁止|不允许|严禁|不可以|(?<!要)不要|(?<!能)不能|无需|不需要|不包括|不考虑|不接受|不采用|不使用|不更改|不修改|不改变|不做|不发|不可|不含|不计|仅限|[≤≥<>≠]|(?:周|星期|礼拜)[一二三四五六日天]|今天|明天|后天|本周|下周|月底|(?i:rev[. -]?[a-z]\b|[a-z]版|版本[ ]?[a-z])"#
+        #"不含税|未含税|未税|税前|不包税|不含增值税|含增值税|含税|包税|税后|不含运费|含运费|不含安装|含安装|不包邮|包邮|不低于|不超过|不得超过|低于|高于|至少|至多|不少于|不高于|小于|大于|以内|以上|以下|之前|之后|以前|以后|不得|禁止|不允许|严禁|不可以|(?<!要)不要|(?<!能)不能|无需|不需要|不包括|不考虑|不接受|不采用|不使用|不更改|不修改|不改变|不做|不发|不可|不含|不计|仅限|[≤≥<>≠]|(?:(?:上上?|下下?|本|这|每)个?)?"#
+        + weekday + #"|今天|明天|后天|本周|下周|月底|(?i:rev[. -]?[a-z]\b|[a-z]版|版本[ ]?[a-z])"#
     static func facts(_ s: String) -> [String] {
         let body = s.replacingOccurrences(
             of: #"(?m)^\h{0,8}\d{1,2}[.)、]\h+"#, with: "", options: .regularExpression)
         let bounds = TextPolicy.matches(
             body,
-            #"(?:(?:周|星期)[一二三四五六日天]|\d+[日号点时]|明天|后天|今晚)(?:之)?[前后]|[一二两三四五六七八九十百千万]{1,6}(?:封|次|位|个|条|行|段|页|句|字|天|周|个月|年|小时|分钟|分钟内|元|万元)"#
+            #"(?:(?:周|星期)[一二三四五六日天]|(?<!\d)\d+[日号点时]|明天|后天|今晚)(?:之)?[前后]|[一二两三四五六七八九十百千万]{1,6}(?:封|次|位|个|条|行|段|页|句|字|天|周|个月|年|小时|分钟|分钟内|元|万元)"#
         )
         let amounts = TextPolicy.matches(body, quantity)
         // "1.2kWh" also resembles an identifier. Count the measured value once,
@@ -76,6 +140,26 @@ enum Audit {
         if token.contains("%") { return "比率" }
         return token.replacingOccurrences(of: #"\d+(?:\.\d+)?"#, with: "#", options: .regularExpression)
     }
+    // These comparisons are deliberately narrower than the ordinary audit. A warning,
+    // missing token or different ordering is insufficient to establish a contradiction.
+    static func hardConflict(_ draft: String, _ result: String, history: History) -> Bool {
+        guard draft != result else { return false }
+        let original = Material(draft), replacement = Material(result)
+        let a = RequestText.visible(original.masked), b = RequestText.visible(replacement.masked)
+        if original.hasParts && replacement.hasParts && RequestChecks.quotedNameChanged(draft, result) {
+            return true
+        }
+        return editableConflict(a, b, history: history)
+    }
+
+    static func editableConflict(_ a: String, _ b: String, history: History) -> Bool {
+        guard a != b else { return false }
+        return RequestChecks.numberConflict(a, b, history: history)
+            || RequestChecks.nameConflict(a, b) || ShortBan.reversed(a, b)
+            || RequestChecks.directReversal(a, b)
+            || (RequestText.reservesChoice(a) && RequestText.addsRecommendation(b))
+    }
+
     static func reasons(_ draft: String, _ result: String, history: History) -> [String] {
         // Only strip a courtesy preface immediately before a request to edit text.
         let input = draft.replacingOccurrences(
@@ -89,7 +173,8 @@ enum Audit {
                 of: #"(?m)(^|[，,。！？；;、\s])(?:别|不要)(?:给我|帮我)?(?=排|提供|推荐|加入|增加|编造|列出|解释|分析|比较|改动|重复|提及|使用)"#,
                 with: "$1不要", options: .regularExpression)
         }
-        let left = normalizedBan(input), right = normalizedBan(result)
+        let source = RequestText.explicitFrequency(input), candidate = RequestText.explicitFrequency(result)
+        let left = normalizedBan(source), right = normalizedBan(candidate)
         let before = ShortBan.compare(left), proposed = ShortBan.compare(right)
         let paired = !before.keys.isEmpty && before.keys == proposed.keys
         let old = facts(paired ? before.text : left), new = facts(paired ? proposed.text : right)
@@ -129,7 +214,18 @@ enum Audit {
         if !before.keys.isEmpty && before.keys != proposed.keys {
             notes.append("请核对禁止的操作、对象和限制强度")
         }
-        notes += Meaning.notes(input, result, history: history)
+        if paired, source.contains("每次"), candidate.contains("每次") {
+            let actions = Set(before.keys.filter { $0.hasPrefix("每次") })
+            if !actions.isEmpty {
+                func affirmative(_ s: String) -> Set<String> {
+                    Set(TextPolicy.matches(RequestText.split(s).0, RequestText.recurringAction))
+                }
+                if !actions.isDisjoint(with: affirmative(candidate).subtracting(affirmative(source))) {
+                    notes.append("重复执行的要求可能与原稿冲突")
+                }
+            }
+        }
+        notes += Meaning.notes(source, candidate, history: history)
         return notes
     }
 }
@@ -614,7 +710,7 @@ enum Fidelity {
         #"(?i)先给我看|给我过目|先预览|先看一下|拟稿|草稿|仅供参考|暂缓|先别发|别发出|先不发|只拟|只写|\b(draft only|preview|do not (?:send|submit))\b"#
     private static let subjects = [
         #"日期|周[一二三四五六日末天]|星期|明天|今晚|假期|date\b|month\b"#, #"时间|几点|时刻|上午|下午|中午|晚上|time\b"#,
-        #"预算|价钱|价格|金额|元钱|费用|成本|\d+元|budget|price"#,
+        #"预算|价钱|价格|金额|元钱|费用|成本|(?<!\d)\d+元|budget|price"#,
         #"地点|地址|场地|位置|位于|location|venue"#,
         #"年龄|岁|个月大|age\b|old\b"#,
         #"频率|每周|每月|每天|周更|月更|日更|weekly|monthly|daily"#,
@@ -920,6 +1016,15 @@ struct BlankFields {
 // Compare explicit relations in editable instructions only. These fixed labels
 // may be used by the reviewer. Never include draft snippets in them.
 enum RequestChecks {
+    // An instruction to give a verification method for each item has a different
+    // scope from a single check for the whole list. Match within one clause.
+    private static let verification = #"(?:验证(?!码)|验收|复测|检验效果|验法|(?:怎么|如何|怎样)验(?!算|证码))"#
+    static func perItemVerification(_ s: String) -> Bool {
+        guard s.contains("每") || s.contains("逐"), Fit.contains(s, verification) else { return false }
+        let pattern = #"(?:^|[，,。；;！!：:\n])\h*(?:请|并|再)?(?:对|为)?(?:每(?:一)?(?:项|条|个(?:建议|问题|改动|修改点))|逐(?:项|条|一))"#
+            + #"(?:(?!统一|整体|集中|只需|仅需|酌情|尽量|最好|无需|不必|不要求|不写|不说明|省略|是否|能否)[^。！？，,；;!?\n]){0,32}"#
+        return Fit.contains(RequestText.split(s).0, pattern + verification + #"(?![^，,。；;\n]{0,16}[吗么？?])"#)
+    }
     private static let product = try! NSRegularExpression(
         pattern:
             #"(?:针对|关于|审阅|评估|优化|检查|整理|为|请对)\s*(?:现有的?|当前的?)?([\p{Han}]{2,8}?)(?=的(?:下一轮|下一版|迭代|版本|升级|改进|功能|更新))"#
@@ -941,7 +1046,7 @@ enum RequestChecks {
     // Keep bounded multiword names intact. A shared suffix alone cannot identify the item.
     private static let assignment = try! NSRegularExpression(
         pattern:
-            #"(方案[甲乙丙丁A-Za-z]|[甲乙丙丁戊己庚辛壬癸红黄蓝绿黑白紫橙灰A-Za-z](?:款|方|型|组|类|号|版|项|队|仓|厂|车|色)|(?<![A-Za-z])[A-Z][A-Za-z]{1,24}(?:\h+[A-Z][A-Za-z]{1,24}){0,3})\s*(?:单价|总计|报价|数量|金额|价格|成本|预算|重量为?|重|为|是|各|[：:=])?\s*("#
+            #"(方案[甲乙丙丁A-Za-z]|[甲乙丙丁戊己庚辛壬癸红黄蓝绿黑白紫橙灰A-Za-z](?:款|方|型|组|类|号|版|项|队|仓|厂|车|色|区)|(?<![A-Za-z])[A-Z][A-Za-z]{1,24}(?:\h+[A-Z][A-Za-z]{1,24}){0,3})\s*(?:单价|总计|报价|数量|金额|价格|成本|预算|重量为?|重|为|是|各|[：:=])?\s*("#
             + Audit.quantity + ")")
     // An unstated role cannot become a declaration of either membership or non-membership.
     // Only examine editable instructions. Do not infer roles from the source material or history.
@@ -1119,6 +1224,227 @@ enum RequestChecks {
         }
         return grouped
     }
+    // Match a specific object on both sides. Never infer a reversal from the
+    // sole presence of a verb, an unconfirmed field or a second unrelated clause.
+    private static let opposites: [(NSRegularExpression, NSRegularExpression)] = [
+        (#"^(?:请你?)?保留([\p{Han}A-Za-z0-9]{2,18})[。！!]*$"#,
+         #"^(?:请你?)?(?:删除|去掉|移除)([\p{Han}A-Za-z0-9]{2,18})[。！!]*$"#),
+        (#"(?i)^(?:please )?(?:do not|don't|never) ((?:send|publish|delete|submit|upload|share)(?: [\w-]+){0,8})[.!]*$"#,
+         #"(?i)^(?:please )?((?:send|publish|delete|submit|upload|share)(?: [\w-]+){0,8})[.!]*$"#),
+        (#"(?:^|[，。；])未经(批准|许可|同意|确认|授权)(?:不得|不能|禁止)([\p{Han}]{2,12})(?=[，。；]|$)"#,
+         #"(?:^|[，。；])未经(批准|许可|同意|确认|授权)(?:也|仍)?(?:可(?:以)?|允许)([\p{Han}]{2,12})(?=[，。；]|$)"#),
+        (#"(?:按|采用|使用)(?:未税|不含税)(价|金额|单价|总价)"#, #"(?:按|采用|使用)含税(价|金额|单价|总价)"#),
+    ].map { (try! NSRegularExpression(pattern: $0.0), try! NSRegularExpression(pattern: $0.1)) }
+    private static let directions = [
+        #"(?:把|将)([\p{Han}]{2,4})的(?:意见|资料|消息|信息|反馈|建议)(?:转给|转交给|发给)([\p{Han}]{2,4})(?=[，。；]|$)"#,
+        #"(?:请)?(?:安排|让|请)([\p{Han}]{2,4})(?:把|将)[^，。；\n]{1,18}(?:转给|转交给|交给|发给)([\p{Han}]{2,4})(?=[，。；]|$)"#,
+        #"(?:从|由)\h*(\d+(?:\.\d+)?[%％])\h*(?:降到|增至|升到|降至|调整到|调整为)\h*(\d+(?:\.\d+)?[%％])"#,
+        #"(中文|英文|日文|法文|德文|韩文)(?:说明|原文|内容|材料|文本)?(?:翻译成|译为|翻译为|译成)(中文|英文|日文|法文|德文|韩文)"#,
+    ].map { try! NSRegularExpression(pattern: $0) }
+    private static let statusSubject =
+        #"的?((?:交货|交付|付款|活动|入场|完成|出发)?(?:时间|日期|地点|价格|费用|金额|预算|交期))"#
+    private static let statusFlip = try! NSRegularExpression(
+        pattern: #"(?:尚?未确认|尚?未确定|预估|预计|待确认|待定)"# + statusSubject)
+    private static let statusFirm = try! NSRegularExpression(
+        pattern: #"已经?(?:确认|确定|敲定)"# + statusSubject)
+    static func directReversal(_ a: String, _ b: String) -> Bool {
+        guard a.utf16.count <= 512 && b.utf16.count <= 768 else { return false }
+        if Fit.contains(a, "未经|保留|税|(?i:do not|never|don't)") {
+            for (left, right) in opposites {
+                let original = captures(left, a)
+                if original.count == 1 && captures(right, b) == original && captures(right, a).isEmpty { return true }
+            }
+        }
+        for pattern in directions {
+            let original = captures(pattern, a)
+            if original.count == 1, original[0][0] != original[0][1],
+                captures(pattern, b) == [Array(original[0].reversed())] { return true }
+        }
+        let pending = captures(statusFlip, a)
+        if pending.count == 1 && captures(statusFirm, b) == pending && captures(statusFirm, a).isEmpty
+            && !Fit.contains(a + b, "是否|能否|如果|可能|假设|若|只列|仅列|更正|改为|改成|不要|不写|未必")
+            && captures(statusFlip, b).isEmpty { return true }
+        return false
+    }
+    private static let quotedName = try! NSRegularExpression(
+        pattern: #"(?:审阅|评审|检查|项目代号|产品名称|项目名称|把|将)(?:为|是|[：:])?\h*[“「『"]([\p{Han}a-zA-Z0-9 _.-]{2,24})[”」』"](?=的(?:说明|内容|版本|介绍|简介|功能)|[，。；;,\s]|$)"#)
+    private static let latinName = try! NSRegularExpression(
+        pattern: #"(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_-]{1,31})\h*(?:这[个一]|的)?(?:专名|名称|商标|项目名|产品名|品牌名)"#)
+    private static let comparedNames = try! NSRegularExpression(
+        pattern: #"(?:比较|对比)(?:一下)?\h*([A-Z][A-Za-z0-9_-]{1,31})\h*[和与跟及、]\h*([A-Z][A-Za-z0-9_-]{1,31})(?![A-Za-z0-9_-])"#)
+    // Require the same syntactic slot on both sides. A plan or framework mentioned
+    // somewhere in a sentence is not sufficient evidence of a product name.
+    private static let entity = try! NSRegularExpression(
+        pattern: #"(?m)(?:^|[，,。；;])\h*(?:请你?|帮我)?(?:针对|关于|排查|检查|分析|审阅|整理|梳理|汇总|为|给|把|将|对)\h*"#
+            + #"([\p{Han}]{2,5}?)(引擎|计划|项目|协议|框架|节点|插件|组件|模块|平台|系统|仓库|模型)"#)
+    private static func changedEntity(_ a: String, _ b: String) -> Bool {
+        let left = captures(entity, a)
+        guard left.count == 1 else { return false }
+        let right = captures(entity, b)
+        guard right.count == 1, left != right else { return false }
+        let first = left[0], second = right[0]
+        guard !b.contains(first.joined()), !a.contains(second.joined()),
+            !Fit.contains(first[0] + second[0], "当前|现有|这个|相关|项目|文档|开发|进度|进展|学习|复习|工作|生产|升级|迭代|更新|训练|出行|旅行|测试|实施|通用|交付|交货|发货|报告|文稿")
+        else { return false }
+        if first[1] == second[1] {
+            return first[0].count == second[0].count
+                && zip(first[0], second[0]).filter { $0 != $1 }.count == 1
+        }
+        let technical = ["引擎", "协议", "框架", "节点", "插件", "仓库", "模型"]
+        return first[0] == second[0] && technical.contains(first[1]) && technical.contains(second[1])
+    }
+    private static func replaced(_ pattern: NSRegularExpression, _ a: String, _ b: String) -> Bool {
+        let old = captures(pattern, a)
+        guard old.count == 1 else { return false }
+        let new = captures(pattern, b)
+        guard new.count == 1 else { return false }
+        let before = Set(old[0].map { $0.lowercased() }), after = Set(new[0].map { $0.lowercased() })
+        return before.subtracting(after).count == 1 && after.subtracting(before).count == 1
+    }
+    static func quotedNameChanged(_ a: String, _ b: String) -> Bool { replaced(quotedName, a, b) }
+    static func nameConflict(_ a: String, _ b: String) -> Bool {
+        guard !Fit.contains(a, "更名|改名|更正为|改称|改为|改成|换成|改叫|重新命名") else { return false }
+        if replaced(named, a, b) || replaced(latinName, a, b) || replaced(comparedNames, a, b)
+            || changedEntity(a, b) { return true }
+        guard replaced(product, a, b), let old = captures(product, a).first?.first,
+            let new = captures(product, b).first?.first else { return false }
+        return !b.contains(old) && !a.contains(new)
+            && !Fit.contains(old + new, "现有|当前|这个|相关|项目|文件|文档|功能|内容|方案|产品|系统|软件|程序|应用|报告|文稿|稿件|文章")
+    }
+
+    // Use the audit's unit vocabulary, but compare only explicit, bounded quantities.
+    // A changed value AND a changed unit may be a valid conversion. A changed value
+    // with the same unit, or a changed measured unit at the same value, is stronger evidence.
+    private static let measured = try! NSRegularExpression(
+        pattern: #"(?<![a-zA-Z0-9_.])((?:(?<![%％‰℃元日月年天时周秒])[−+-])?\d{1,16}(?:,\d{3}){0,4}(?:\.\d{1,10})?)\h{0,8}((?i:"# + Audit.units
+            + #")|份|句|行|段|箱|袋|包)(?![a-zA-Z])"#)
+    private static let clockHour = try! NSRegularExpression(
+        pattern: #"(?:下午|晚上)\h*([1-9]|1[01])\h*(?:点|时)(?!间)"#)
+    private static func wallClock(_ text: String) -> String {
+        guard text.contains("下午") || text.contains("晚上") else { return text }
+        let ns = text as NSString, value = NSMutableString(string: text)
+        for match in clockHour.matches(in: text, range: NSRange(location: 0, length: ns.length)).reversed() {
+            guard let h = Int(ns.substring(with: match.range(at: 1))) else { continue }
+            value.replaceCharacters(in: match.range, with: "\(h + 12)点")
+        }
+        return value as String
+    }
+    private static let labelled = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-zA-Z])(build|数量|预算|金额|价格|总计|单价|版本号?|编号)(?:为|是|[：:=])?\h{0,8}(\d{1,12}(?:,\d{3}){0,4}(?:\.\d{1,8}){0,3})(?=$|[，。；;！!？?\s]|,(?!\d))"#)
+    private static let version = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-z0-9_.])([vp]|[a-z]{1,8}-)(\d{1,6}(?:\.\d{1,4}){0,3})(?![a-z0-9_]|\.\d)"#)
+    private static let threshold = try! NSRegularExpression(
+        pattern: #"(?i)(?<![不非])(上限|下限|至少|至多|最多|不超过|不少于|最迟|最早|上午|下午|提前|延后|总价|单价|at most|at least)(?:是|为|给出?|提供|列出|[：:])?\h*(\d+(?:\.\d+)?)"#)
+    private static let bound = try! NSRegularExpression(
+        pattern: #"(?<![0-9.])(\d{1,16}(?:\.\d{1,10})?\h{0,8}(?:"# + Audit.units + #"|份|句|行|段|箱))\h*(以上|以下|以内|之前|之后)"#)
+    private static func oppositeLimits(_ a: String, _ b: String) -> Bool {
+        // Compare only a single explicit limit with the same value. A range or
+        // a request to change the limit is not an assertion that one side won.
+        let upper: Set<String> = ["上限", "至多", "最多", "不超过", "最迟", "at most", "以内", "以下", "之前"]
+        let lower: Set<String> = ["下限", "至少", "不少于", "最早", "at least", "以上", "之后"]
+        for (rule, index) in [(threshold, 0), (bound, 1)] {
+            let original = captures(rule, a)
+            guard original.count == 1 else { continue }
+            let candidate = captures(rule, b)
+            guard candidate.count == 1,
+                original[0][1 - index].filter({ !$0.isWhitespace }) == candidate[0][1 - index].filter({ !$0.isWhitespace })
+            else { continue }
+            let old = original[0][index].lowercased(), new = candidate[0][index].lowercased()
+            let pair = Set([old, new])
+            if (upper.contains(old) && lower.contains(new)) || (upper.contains(new) && lower.contains(old))
+                || pair == ["上午", "下午"] || pair == ["提前", "延后"] || pair == ["总价", "单价"] { return true }
+        }
+        return false
+    }
+    private struct Amount: Hashable {
+        let value: String, unit: String
+        init(_ fields: [String]) {
+            let raw = fields[0].replacingOccurrences(of: ",", with: "").replacingOccurrences(of: "−", with: "-")
+            value = Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX")).map { "\($0)" } ?? raw
+            unit = Self.aliases[fields[1]] ?? fields[1]
+        }
+        private static let aliases = [
+            "％": "%", "元": "CNY", "人民币": "CNY", "RMB": "CNY", "美元": "USD", "美金": "USD",
+            "欧元": "EUR", "米": "m", "毫米": "mm", "厘米": "cm", "微米": "μm", "µm": "μm",
+            "克": "g", "公斤": "kg", "℃": "°C", "个工作日": "工作日", "个自然日": "自然日",
+            "天": "自然日", "日历天": "自然日", "KWh": "kWh", "时": "点",
+        ]
+        func conflicts(with other: Self) -> Bool {
+            if unit == other.unit { return value != other.value }
+            guard value == other.value, value != "0" else { return false }
+            // Classifiers such as 条 and 个 can be interchangeable in prose.
+            let technical = #"^[A-Za-zµμΩ°%‰]|^(?:万元|亿元|英镑|日元|港币|秒|分钟|小时|天|工作日|自然日|周|个月|年)$"#
+            return Fit.contains(unit, technical) && Fit.contains(other.unit, technical)
+        }
+    }
+    static func numberConflict(_ a: String, _ b: String, history: History) -> Bool {
+        guard b.contains(where: \.isNumber) else { return false }
+        func amounts(_ s: String) -> Set<Amount> { Set(captures(measured, s).map(Amount.init)) }
+        let original = captures(measured, wallClock(a))
+        let old = Set(original.map(Amount.init)), new = amounts(wallClock(b))
+        // Never manufacture a constraint from assistant text or an arbitrary older turn.
+        // Defer to an unambiguous user correction only when the draft requests it.
+        if new.count == 1, let candidate = new.first, let last = history.turns.last?.user,
+            Fit.contains(a, #"按(?:照)?(?:刚才|上文|最新)的?(?:更正|修正)"#),
+            !Fit.contains(a, "更正为|改为|改成|修正为|新话题|独立问题|忽略上文|不参考上文|不要按")
+        {
+            let user = RequestText.visible(Material(last).masked)
+            let latest = amounts(user)
+            if Fit.contains(user, "更正为|改为|改成|修正为"), !Fit.contains(user, Fidelity.undecided + "|是否|[？?]"),
+                latest.count == 1, let value = latest.first, value.unit == candidate.unit,
+                value == candidate || old.contains(candidate)
+            { return value != candidate }
+        }
+        guard a.contains(where: \.isNumber) else { return false }
+        if original.count == 2, new.count == 1, let selected = new.first,
+            old.count == 2, old.contains(selected), Amount(original[0]).unit == Amount(original[1]).unit,
+            Fit.contains(a, #"(?:从|由|原为|原来是)\h*\d[^，。；;？?\n]{0,10}(?:更正为|改为|改成|修正为|调整为)\h*\d"#),
+            !Fit.contains(a, Fidelity.undecided + "|是否|[？?]")
+        { return selected == Amount(original[0]) }
+        let missing = old.subtracting(new), added = new.subtracting(old)
+        if missing.count == 1, added.count == 1, let before = missing.first, let after = added.first,
+            before.conflicts(with: after) { return true }
+        if missing.count == 2, added.count == 2, old.count == 2, new.count == 2 {
+            let oldUnits = Set(old.map(\.unit))
+            if oldUnits.count == 1 && oldUnits == Set(new.map(\.unit)) { return true }
+            // An exact permutation of values among the same distinct units is
+            // an assignment change, e.g. items per box versus number of boxes.
+            if oldUnits == Set(new.map(\.unit)) && Set(old.map(\.value)) == Set(new.map(\.value)) { return true }
+        }
+        if oppositeLimits(a, b) { return true }
+        let labels = captures(labelled, a)
+        if labels.count == 1 {
+            let next = captures(labelled, b)
+            let field = labels[0][0].lowercased()
+            if next.count == 1 && field == next[0][0].lowercased() {
+                if ["build", "版本", "版本号", "编号"].contains(field) { return labels[0][1] != next[0][1] }
+                if old.isEmpty && new.isEmpty {
+                    return Amount([labels[0][1], field]) != Amount([next[0][1], field])
+                }
+            }
+        }
+        if a.contains(where: { "PpVv-".contains($0) }) {
+            let before = Set(captures(version, a).map { $0.map { $0.lowercased() } })
+            if !before.isEmpty {
+                let after = Set(captures(version, b).map { $0.map { $0.lowercased() } })
+                let absent = before.subtracting(after), introduced = after.subtracting(before)
+                if absent.count == 1 && introduced.count == 1 && absent.first?.first == introduced.first?.first {
+                    return true
+                }
+            }
+        }
+        guard old.count >= 2 && old == new else { return false }
+        let first = associations(a), second = associations(b)
+        var moved = 0
+        for (name, values) in first where values.count == 1 {
+            guard let next = second[name], next.count == 1, let lhs = values.first, let rhs = next.first,
+                let from = amounts(lhs).first, let to = amounts(rhs).first,
+                from.unit == to.unit && from != to else { continue }
+            moved += 1
+            if moved >= 2 { return true }
+        }
+        return false
+    }
     private static func orderedTopics(_ s: String) -> [Set<Int>] {
         guard let parts = captures(ordered, s).first else { return [] }
         let topics = ["结论|结语|结论性判断", "问题|缺陷|不足", "建议|措施|对策", "依据|证据|原因|理由", "验证|验收", "摘要|概述", "细节|详情|明细"]
@@ -1216,6 +1542,11 @@ enum RequestChecks {
         // must not conceal "数字不用保留" or "删除专名，其他要求不变".
         if lostPreservation(source, result) {
             notes.append("保留要求可能被改成了否定")
+        }
+        if perItemVerification(source), !perItemVerification(result),
+            Fit.contains(result, #"(?:统一|整体|集中|仅对第一|只对第一|不必逐项|无需逐项)[^，,。；;\n]{0,8}"# + verification)
+        {
+            notes.append("各项对应的验证要求可能被合并或缩减")
         }
         if source.contains("先") {
             let order = orderedTopics(source)

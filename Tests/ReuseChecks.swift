@@ -60,7 +60,7 @@ import AppKit
                 && edit.warnings.allSatisfy { m.resultNote.contains($0) }
         }
 
-        // The explicit preview button and the automatic history preview both use the default run.
+        // Both explicit preview and first-use disclosure use the default run.
         reset()
         m.prepare(preview: true)
         let ordinary = try pending()
@@ -89,7 +89,7 @@ import AppKit
             m.direction = direction
             let id = m.draftID, scope = m.scope
             var early = false, filled = false
-            m.prepare(force: true, skip: true, star: { _ in early = true })
+            m.prepare(force: true, star: { _ in early = true })
             let star = try pending()
             check(m.starPreview && !early, "星光等待预览确认")
             try seed(star, edit)
@@ -101,14 +101,54 @@ import AppKit
                     result, original: draft, id: scope, focused: true, review: false, preview: false)
             }
             check(callbacks == 1 && m.direction.isEmpty && closed(star), "星光复用只回调一次")
-            if edit.warnings.isEmpty {
-                check(filled && m.draft == safe.text && m.starUndo?.direction == direction, "星光安全回填可撤销")
-                m.undoStar()
-                check(m.draft == draft && m.draftID == id && m.direction == direction, "撤销恢复原稿身份和要求")
-            } else {
-                check(!filled && m.starUndo == nil && m.draft == draft && !m.canAdopt, "风险结果保留原稿")
+            check(filled && m.draft == safe.text && m.starUndo?.direction == direction, "星光回填可撤销")
+            check(!m.showsResult && m.outcome?.warnings == edit.warnings, "不重复展示结果，保留主动核对的依据")
+            let previous = m.resultID
+            let unchanged = EditOutcome(text: "\n" + safe.text + " ", warnings: [], decision: "初稿")
+            let kept = EditOutcome(text: draft, warnings: [], decision: "原稿")
+            for noChange in [unchanged, kept] {
+                m.prepare(force: true, star: { _ in early = true })
+                let again = try pending()
+                try seed(again, noChange)
+                callbacks = 0
+                m.run(again) { _ in callbacks += 1 }
+                check(closed(again) && callbacks == 0 && m.draft == safe.text && m.text == safe.text
+                    && m.resultID == previous && m.isFilled && m.canUndoDraft && m.log.isEmpty
+                    && m.starUndo?.direction == direction && !m.showsResult,
+                    "连续优化未改稿时保留上次结果与唯一撤销")
             }
+            m.undoStar()
+            check(m.draft == draft && m.draftID == id && m.direction == direction && !m.canUndoDraft,
+                "撤销恢复原稿身份和要求且不能重复")
         }
+
+        reset(page: 0)
+        m.reset("你好！")
+        m.prepare(force: true, star: { _ in callbacks += 1 })
+        check(!m.hasResult && !m.viewPreview && m.pending == nil && m.notice.contains("未调用模型")
+            && callbacks == 0, "本机保留问候时不产生结果或多余确认")
+        m.prepare(preview: true)
+        check(m.viewPreview && m.pending != nil, "本机保留仍可主动预览")
+        m.cancelPreview()
+
+        reset(page: 0)
+        m.link = SelectionLink(pid: 0, bundle: "com.openai.codex", source: "较早的选区")
+        m.direction = direction
+        m.showResult(safe, raw: draft, source: .draft)
+        m.text = "上一版的手动编辑"
+        let existing = m.resultID
+        m.prepare(preview: true)
+        let linked = try pending()
+        try seed(linked, .init(text: draft, warnings: [], decision: "初稿"))
+        callbacks = 0
+        m.run(linked) { _ in callbacks += 1 }
+        check(closed(linked) && callbacks == 0 && m.resultID == existing && m.log.isEmpty
+            && m.text == "上一版的手动编辑" && m.resultWasEdited && m.direction == direction
+            && m.showsResult && m.notice.contains("上一版"), "选区返回裸稿不触发复制或覆盖手动结果")
+        let ticket = SelectionReturn(scope: m.scope, raw: m.assembled, clipboard: 1)
+        check(!ticket.allowed(scope: m.scope, draft: m.assembled,
+            output: .init(text: safe.text, warnings: [], decision: "原稿"), clipboard: 1,
+            focused: true, review: false, writeMode: 0), "保留原稿的决定禁止自动复制")
 
         for change in ["上文", "修改要求", "目标", "保护词"] {
             reset(history)

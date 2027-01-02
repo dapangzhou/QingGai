@@ -13,6 +13,7 @@ struct StudioResult: View {
     private var resultTitle: String {
         if m.isFilled { return "已回填" }
         if !m.hasSource { return "保留的结果" }
+        if m.currentFragment { return m.resultWasEdited ? "已编辑选区结果" : "选区结果" }
         if !m.resultIsCurrent { return "先前的结果" }
         if m.resultWasEdited { return "已编辑结果" }
         if m.outcome == nil { return "已有结果" }
@@ -99,7 +100,7 @@ struct StudioResult: View {
                     Spacer()
                 }
                 if !m.direction.isEmpty {
-                    Text("本次要求也会用于「优化草稿」。优化成功后清空。")
+                    Text("优化草稿会附带本次要求，改写后清空。只优化选中文字时，要求保留且不发送。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -111,7 +112,7 @@ struct StudioResult: View {
     @ViewBuilder private var checks: some View {
         if !m.hasSource {
             hint("原稿记录已清除。可复制结果，或用当前版本继续调整。")
-        } else if !m.isFilled && !m.resultIsCurrent {
+        } else if !m.isFilled && !m.currentFragment && !m.resultIsCurrent {
             hint("草稿或补充要求已经变化。这份结果对应先前的内容。")
         }
         if m.resultWasEdited {
@@ -126,14 +127,15 @@ struct StudioResult: View {
             if !edit.warnings.isEmpty {
                 DisclosureGroup(isExpanded: $showDetails) {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("为保留原稿，已暂停直接采用。请逐项核对后复制。").foregroundStyle(.secondary)
+                        Text(m.isFilled ? "已填回草稿，可自行编辑或撤销。" : "以下为自动检查提示，请按需要取舍。")
+                            .foregroundStyle(.secondary)
                         ForEach(edit.warnings.indices, id: \.self) { index in
                             Text(verbatim: edit.warnings[index]).textSelection(.enabled)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
                 } label: {
                     Label(
-                        "\(m.resultWasEdited ? "修改前" : edit.decision) · \(edit.warnings.count) 项需核对",
+                        "\(m.resultWasEdited ? "修改前" : m.isFilled ? "本次改写" : edit.decision) · \(edit.warnings.count) 项提示",
                         systemImage: "exclamationmark.triangle.fill"
                     )
                     .font(.callout.bold())

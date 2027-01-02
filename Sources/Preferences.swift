@@ -139,7 +139,7 @@ private struct LocalEditor: View {
                     ForEach(Style.allCases, id: \.rawValue) { s in Text(s.name).tag(s.rawValue) }
                 }
                 Toggle("总是先对比，确认后再回填", isOn: $review)
-                hint("检测到重要条件可能变化时会保留原稿或等你核对。检查可能遗漏，发送前请再看一遍。")
+                hint("默认直接替换草稿或选中文字，可撤销。开启后每次先查看改动，再决定是否回填。选择「仅预览」时不会回填。")
             }
             if owner.standalone {
                 Section("独立试用") {
@@ -210,7 +210,7 @@ private struct LocalEditor: View {
             }
             Section("数据保护") {
                 hint("自动拦截常见凭据并遮盖上文中能识别的手机、邮箱等。当前草稿可在优化与隐私里开启脱敏。请先去除机密，识别可能遗漏。")
-                hint("最多 5 次成功回填保存在内存中，每条保留 10 分钟。更换输入框或退出时清空。可直接写入时优先直接写入。剪贴板兼容模式会临时使用系统剪贴板。")
+                hint("聊天仅保留最近一次回填供撤销，最长 10 分钟。更换输入框或退出时清空。可直接写入时优先直接写入。剪贴板兼容模式会临时使用系统剪贴板。")
                 Button("清空聊天回填记录") {
                     owner.clearEdits(); owner.info("已清空聊天回填记录。工作台版本和缓存可在「优化与隐私」中清除。")
                 }
@@ -226,8 +226,8 @@ private struct LocalEditor: View {
             }
             Section("按钮颜色") {
                 Label("紫色星光可优化，点运行中的方块可取消", systemImage: "sparkles").foregroundStyle(.indigo)
-                Label("悬停后点还原，单击星光继续优化", systemImage: "arrow.uturn.backward").foregroundStyle(.teal)
-                Label("橙色按钮等待你核对后决定", systemImage: "doc.on.doc").foregroundStyle(.orange)
+                Label("回填后 8 秒内点绿色箭头撤销", systemImage: "arrow.uturn.backward").foregroundStyle(.teal)
+                Label("选择先对比或仅预览时，点橙色按钮查看", systemImage: "doc.on.doc").foregroundStyle(.orange)
             }
         case 6: MotionSettings(owner: owner)
         case 7:

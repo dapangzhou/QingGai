@@ -26,6 +26,7 @@ private struct DeckButton: ButtonStyle {
     private var wash: Color { dark ? Color.white.opacity(0.08) : Color.indigo.opacity(0.065) }
     private var plan: RunOptions { model.plan }
     private var state: DeckStatus { model.status }
+    private var compareEnabled: Bool { model.alwaysCompare || plan.review }
     private var brand: LinearGradient {
         LinearGradient(
             colors: [Color(red: 0.48, green: 0.32, blue: 0.96), Color(red: 0.26, green: 0.33, blue: 0.89)],
@@ -209,15 +210,21 @@ private struct DeckButton: ButtonStyle {
             HStack {
                 Text("回填前先对比").font(.system(size: 13, weight: .medium))
                 Spacer()
-                Capsule().fill(plan.review ? accent : Color.secondary.opacity(0.32)).frame(
+                if model.alwaysCompare {
+                    Label("可在常规设置中关闭", systemImage: "lock.fill")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.85)
+                }
+                Capsule().fill(compareEnabled ? accent : Color.secondary.opacity(0.32)).frame(
                     width: 33, height: 20
                 )
                 .overlay(
                     Circle().fill(.white).shadow(color: .black.opacity(0.13), radius: 1, y: 1).frame(
                         width: 16, height: 16
-                    ).offset(x: plan.review ? 6.5 : -6.5))
+                    ).offset(x: compareEnabled ? 6.5 : -6.5))
             }.frame(height: 24)
-        }.accessibilityValue(plan.review ? "已开启" : "已关闭").help("关键信息可能变化时仍会提示核对")
+        }.disabled(model.alwaysCompare)
+            .accessibilityValue(compareEnabled ? "已开启" : "已关闭")
+            .help(model.alwaysCompare ? "已开启「总是先对比」，请在常规设置中关闭。" : "仅本次先查看改动，再决定是否回填。")
     }
     private var options: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -246,7 +253,7 @@ private struct DeckButton: ButtonStyle {
                     HStack(spacing: 3) {
                         small(state.pending ? "待核对" : "对比", "square.split.2x1", action: model.compare)
                         Spacer(minLength: 2)
-                        if state.undo || state.pending {
+                        if state.retryOriginal != nil {
                             small("用原稿重试", "arrow.clockwise") { model.retry(false) }
                         }
                         if state.undo {
@@ -330,9 +337,11 @@ private struct DeckButton: ButtonStyle {
                 pair("优化模式", plan.speed.title)
                 pair("优化方式", plan.style.name)
                 pair("上下文", plan.contextTitle)
-                pair("回填前先对比", plan.review ? "开启" : "关闭")
+                pair("回填前先对比", model.alwaysCompare ? "始终开启" : plan.review ? "开启" : "关闭")
             }.padding(13).background(wash, in: RoundedRectangle(cornerRadius: 12))
-            Text("只保存这四项偏好。上文内容与本次勾选不会保存。").font(.caption).foregroundStyle(.secondary).fixedSize(
+            Text(compareEnabled
+                 ? "保存后将总是先对比，可在常规设置中关闭。上文和本次勾选不会保存。"
+                 : "只保存这四项偏好。上文内容与本次勾选不会保存。").font(.caption).foregroundStyle(.secondary).fixedSize(
                 horizontal: false, vertical: true)
         }.padding(.top, 6)
     }

@@ -168,7 +168,7 @@ struct RecordSelection {
         answers = m.answers; step = m.step; versions = m.log.map(\.id)
         needsConfirmation =
             !m.draft.isEmpty || !text.isEmpty || !direction.isEmpty || !answers.isEmpty
-            || step > 0 || !versions.isEmpty || !m.quick.isEmpty || m.starUndo != nil
+            || step > 0 || !versions.isEmpty || m.starUndo != nil
             || m.link != nil || m.references.count > 0
     }
 

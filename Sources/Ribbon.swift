@@ -67,6 +67,9 @@ struct Strip: Equatable {
     var phase = Phase.idle
     var width: Double = 184
     static func menu(_ s: HUD, _ p: Phase) -> Self {
+        if p.controlPhase == .undoable {
+            return Self(actions: [.undo], tools: true, phase: p, width: 62)
+        }
         let raw = UserDefaults.standard.string(forKey: "v4.tools") ?? "优化,访谈,上文"
         var list = [QuickAction]()
         for name in raw.components(separatedBy: CharacterSet(charactersIn: ",，、 ")) {
@@ -77,10 +80,7 @@ struct Strip: Equatable {
                 list.append(a)
             }
         }
-        let items: [QuickAction] =
-            p == .undoable
-            ? [.undo, .compare, .again, .more]
-            : s.useFocus ? [.focus, .more] : (list.isEmpty ? [.optimize] : list) + [.more]
+        let items: [QuickAction] = s.useFocus ? [.focus, .more] : (list.isEmpty ? [.optimize] : list) + [.more]
         return Self(actions: items, tools: true, phase: p, width: items.reduce(10) { $0 + $1.span })
     }
     static func status(_ b: Beat, _ s: HUD, _ k: MistOptions, _ detailed: Bool) -> Self {
@@ -108,9 +108,8 @@ struct Strip: Equatable {
                         + (p == .context ? "检查上文" : s.count > 0 ? "已参考 \(s.count) 轮" : "仅当前草稿")
             }
             z.width = 195
-        } else if p == .done {
-            z.value = k.density == 0 ? "" : s.delta
-            z.width = k.density == 0 ? 94 : 190
+        } else if p.controlPhase == .undoable {
+            return menu(s, p)
         } else if p == .manual {
             z.title = s.title.isEmpty ? "请核对改动" : s.title; z.actions = [.verify]; z.width = 161
         } else if p == .error {
@@ -180,6 +179,8 @@ struct Strip: Equatable {
     }
     func refresh() {
         surface.frame = bounds; surface.needsDisplay = true
+        // The joined label and green arrow represent one accessible button.
+        setAccessibilityElement(content.phase.controlPhase != .undoable)
         let label = ([content.title, content.value, content.detail] + content.actions.map { $0.title }).filter
         { !$0.isEmpty }.joined(separator: "，")
         setAccessibilityLabel(label)
@@ -271,7 +272,7 @@ struct Strip: Equatable {
         }
         if c.tools { return }
         let right = targets.first?.1.minX ?? (bounds.width - 12)
-        let end = right - 3, extra = c.value.isEmpty ? 0.0 : (c.phase == .done ? 107 : 48)
+        let end = right - 3, extra = c.value.isEmpty ? 0.0 : 48.0
         let show = extra > 0 && end - extra - 14 >= Double(c.title.count) * 12.5
         let room = show ? end - extra : end
         label(c.title, CGRect(x: 15, y: d.rowY, width: room - 15, height: 38), ink, true, 12.6, .left)

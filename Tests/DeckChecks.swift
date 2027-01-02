@@ -14,13 +14,13 @@ import SwiftUI
         func sampleRevision(_ age: Double) -> Revision {
             Revision(before: "旧稿", after: "新稿", at: now.addingTimeInterval(-age), style: .smart, speed: .smart)
         }
-        for age in [-1.0, 0, 599, 600] {
-            let valid = age == 0 || age == 599
+        for age in [-1.0, 0, 599, 599.99, 600, 601] {
+            let valid = (0..<600).contains(age)
             let item = sampleRevision(age)
             var list = Versions()
             list.add(item); list.trim(now)
             check((list.items.first?.id == item.id) == valid, "版本时限 \(age)")
-            owner.versions.add(item); owner.stack = [item.id]
+            owner.recordWrite(item)
             owner.pending = (nil, item, ["核对"])
             owner.cached.item = .init(
                 key: Data(), edit: .init(text: "新稿", warnings: [], decision: "模拟"), date: item.at)
@@ -34,6 +34,22 @@ import SwiftUI
             check((owner.background != nil) == valid, "暂存时限 \(age)")
             owner.clearEdits()
         }
+        let first = sampleRevision(599)
+        let latest = Revision(before: first.after, after: "第二次优化", at: now, style: .smart, speed: .smart)
+        owner.recordWrite(first)
+        owner.recordWrite(latest)
+        owner.trimChatRecords(now.addingTimeInterval(1))
+        check(owner.previous?.before == first.after && owner.stack == [latest.id], "旧记录到期不影响新撤销")
+        check(owner.versions.items.map(\.id) == [latest.id], "连续写入后面板仅有最新版本")
+        owner.trimChatRecords(now.addingTimeInterval(600))
+        check(owner.previous == nil && owner.stack.isEmpty && owner.versions.items.isEmpty, "过期不恢复旧版本")
+        owner.recordWrite(first)
+        owner.recordWrite(latest)
+        owner.recordWrite(nil)
+        check(owner.previous == nil && owner.stack.isEmpty && owner.versions.items.isEmpty, "撤销后面板无旧版本")
+        owner.recordWrite(latest)
+        owner.clearEdits()
+        check(owner.previous == nil && owner.versions.items.isEmpty && owner.stack.isEmpty, "更换输入框清空撤销")
         owner.lastEvent = "request-error"; owner.noteUntil = now.addingTimeInterval(5)
         check(owner.retryWindowOpen(at: now), "刚失败可以重试")
         check(!owner.retryWindowOpen(at: now.addingTimeInterval(-1)), "时间回拨不延长重试")
@@ -47,7 +63,7 @@ import SwiftUI
         let suite = "local.qinggai.decktests.\(UUID())"
         let d = UserDefaults(suiteName: suite)!
         defer { d.removePersistentDomain(forName: suite) }
-        let m = ControlDeck()
+        let m = ControlDeck(defaults: d)
         m.status.empty = false
         m.undo(); check(m.hint.contains("还原"), "面板提示无可还原版本")
         m.compare(); check(m.hint.contains("对比"), "面板提示无可对比版本")
@@ -73,6 +89,29 @@ import SwiftUI
                 to: folder.appendingPathComponent(name + ".png"))
         }
         try shot("main")
+        m.change { $0.review = true }
+        check(m.plan.review && !m.alwaysCompare && !d.bool(forKey: "review"), "仅本次先对比不改默认")
+        m.change { $0.review = false }
+        check(!m.plan.review, "本次先对比可取消")
+        m.change { $0.review = true }
+        m.show(.save); try shot("save-review")
+        m.save()
+        check(m.plan.review && m.alwaysCompare && d.bool(forKey: "review"), "保存默认后强制先对比")
+        m.change { $0.review = false }
+        check(m.plan.review && m.alwaysCompare, "面板不得临时放宽总是先对比")
+        try shot("always-compare")
+        try shot("always-compare-narrow", dark: true, w: 272)
+        m.show(.save)
+        m.plan.review = false
+        m.save()
+        check(d.bool(forKey: "review") && m.plan.review, "保存旧面板也不能关闭全局先对比")
+        d.set(false, forKey: "review"); m.syncReview()
+        check(!m.plan.review && !m.alwaysCompare, "常规设置关闭后恢复面板选择")
+        m.show(.save)
+        d.set(true, forKey: "review"); m.save()
+        check(d.bool(forKey: "review") && m.alwaysCompare && m.plan.review, "保存期间全局开启立即生效")
+        d.removePersistentDomain(forName: suite)
+        m.syncReview(); m.plan = light; m.hint = ""
         m.expanded = true; try shot("expanded", dark: true); m.escape()
         check(!m.expanded, "escape collapse")
         m.context(.fixed);
@@ -125,13 +164,41 @@ import SwiftUI
         m.plan = RunOptions.load(d); m.context(.smart)
         check(m.plan.choice == .none, "panel locked when disabled")
         try shot("disabled")
+        d.removePersistentDomain(forName: suite)
+        m.syncReview()
         m.plan = light; m.status.empty = true; try shot("empty")
         check(!m.canRun, "empty denied")
         m.status = DeckStatus(browsing: true)
         try shot("narrow", w: 278, h: 328)
-        m.status = DeckStatus(empty: false, available: true, undo: true)
+        owner.recordWrite(latest)
+        m.status = DeckStatus(empty: false)
+        m.status.syncVersions(owner)
+        check(m.status.retryOriginal == latest.id && m.status.undo, "整稿回填后可用原稿重试")
         try shot("versions")
-        m.status.pending = true; try shot("pending")
+        var selected = light
+        selected.retryScope = RetryScope(PrivacyPolicy(.isolated, project: nil), previous: nil, defaults: d)
+        selected.retryScope?.passage = .selected(NSRange(location: 2, length: 2), reference: false)
+        let fragment = Revision(before: "甲乙笔记", after: "甲乙学习笔记", at: Date(),
+            style: .smart, speed: .smart, options: selected)
+        owner.recordWrite(fragment); m.status.syncVersions(owner)
+        check(m.status.retryOriginal == nil && m.status.undo && m.status.available,
+            "选区成功后保留撤销和对比，隐藏失效的原稿重试")
+        try shot("fragment-written")
+        m.status.failure = "上次请求失败，请重新尝试。"
+        m.status.syncVersions(owner)
+        check(!m.status.failure.isEmpty && m.status.retryOriginal == nil, "失败重试与已回填选区独立")
+        try shot("fragment-failure")
+        m.status.failure = ""
+        let pending = Revision(before: fragment.after, after: "甲乙学习资料", at: Date(),
+            style: .smart, speed: .smart, options: selected)
+        owner.pending = (nil, pending, [])
+        m.status.syncVersions(owner)
+        check(m.status.pending && m.status.retryOriginal == pending.id && m.status.undo,
+            "仅预览未写入的选区仍可重试，沿用待对比的来源")
+        try shot("pending")
+        owner.clearEdits(); m.status.syncVersions(owner)
+        check(m.status.retryOriginal == nil && !m.status.pending && !m.status.undo && !m.status.available,
+            "清空版本后清除原稿重试")
         m.status = DeckStatus(empty: false, phase: .generate, elapsed: 4)
         try shot("running", dark: true)
         m.status = DeckStatus(empty: false, failure: "暂时无法连接，请稍后重试。")

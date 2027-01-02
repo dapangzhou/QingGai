@@ -50,6 +50,8 @@ run_group() {
             run_test AnswerBoundaryChecks "${core[@]}"
             run_test IntentChecks "${core[@]}"
             run_test GuardrailChecks "${core[@]}"
+            run_test HardConditionChecks "${core[@]}"
+            run_test FinalDecisionChecks "${core[@]}"
             run_test ScopeChecks "${core[@]}"
             run_test PathChecks "${core[@]}"
             run_test EquivalenceChecks "${core[@]}"

@@ -45,9 +45,20 @@ final class DeckWindow: NSPanel {
 enum DeckPage { case main, preview, save }
 struct DeckStatus: Equatable {
     var browsing = false, empty = true, locked = false, available = false, undo = false, pending = false
+    var retryOriginal: UUID?
     var phase: Phase? = nil
     var elapsed = 0
     var failure = ""
+    @MainActor mutating func syncVersions(_ app: QingGai) {
+        let last = app.previous
+        available = !app.versions.items.isEmpty
+        undo = last != nil
+        pending = app.pending != nil
+        // A successful fragment write consumed the original selection. The pending
+        // preview still has its original source, as does a failed request's own retry.
+        retryOriginal = app.pending?.revision.id
+            ?? (last?.options?.retryScope?.hasSelection == true ? nil : last?.id)
+    }
 }
 @MainActor final class ControlDeck: ObservableObject {
     weak var owner: QingGai?
@@ -59,7 +70,9 @@ struct DeckStatus: Equatable {
     private var draft: String?
     private var read: Task<Void, Never>?
     private var revision = UUID()
-    @Published var plan = RunOptions.current
+    private let defaults: UserDefaults
+    @Published var plan: RunOptions
+    @Published private(set) var alwaysCompare: Bool
     @Published var status = DeckStatus()
     @Published var page = DeckPage.main
     @Published var expanded = false
@@ -71,7 +84,20 @@ struct DeckStatus: Equatable {
     @Published var compact = false
     var chosen: Int { plan.mask?.selected.count ?? 0 }
     var canRun: Bool { !status.empty && !status.browsing && !busy && !stale && status.phase == nil }
-    init(_ owner: QingGai? = nil) { self.owner = owner }
+    init(_ owner: QingGai? = nil, defaults: UserDefaults = .standard) {
+        self.owner = owner; self.defaults = defaults
+        let initial = RunOptions.load(defaults)
+        plan = initial; alwaysCompare = initial.review
+    }
+    func syncReview() {
+        let required = defaults.bool(forKey: "review")
+        if required != alwaysCompare {
+            alwaysCompare = required
+            plan.review = required
+        } else if required && !plan.review {
+            plan.review = true
+        }
+    }
     var preferredHeight: Double {
         switch page {
         case .save: return 324
@@ -102,7 +128,7 @@ struct DeckStatus: Equatable {
         else { return }
         app.ui.badge.dismiss()
         target = ThreadStamp(c); wasFocused = false
-        plan = .current; page = .main; expanded = false
+        plan = RunOptions.load(defaults); syncReview(); page = .main; expanded = false
         rounds = plan.history.scope == .related ? .three : plan.history.scope
         status = DeckStatus()
         let p = DeckWindow(
@@ -169,7 +195,7 @@ struct DeckStatus: Equatable {
             p.orderOut(nil); p.contentView = nil
         }
         invalidate(requireReview: false)
-        plan = .current; page = .main; expanded = false; hint = ""; stale = false
+        plan = RunOptions.load(defaults); syncReview(); page = .main; expanded = false; hint = ""; stale = false
     }
     func sync(_ c: Composer, browsing: Bool) {
         guard open, let app = owner else { return }
@@ -178,28 +204,28 @@ struct DeckStatus: Equatable {
         }
         if !browsing { wasFocused = true }
         let current = browsing ? nil : c.value
-        if current != draft {
+        if !SelectionGuard.sameDraft(current, draft) {
             draft = current
             if busy || history != nil { invalidate(requireReview: true) }
         }
-        if plan.baseline != HistoryOptions.current {
-            let needsCheck = (plan.mask != nil || stale) && HistoryOptions.current.enabled
-            invalidate(requireReview: needsCheck); plan = .current
+        let configured = RunOptions.load(defaults)
+        if plan.baseline != configured.baseline {
+            let needsCheck = (plan.mask != nil || stale) && configured.baseline.enabled
+            invalidate(requireReview: needsCheck); plan = configured
             if !needsCheck { hint = "上文设置有变，已重新载入" }
             page = .main
         }
+        syncReview()
         var next = DeckStatus(
             browsing: browsing, empty: current.map { TextPolicy.plain($0).isEmpty } ?? true,
             locked: app.ui.locked)
-        if !browsing, let current, app.owner?.identical(to: c) == true, app.lastValue == current {
-            next.available = !app.versions.items.isEmpty
-            next.undo = app.previous != nil
-            next.pending = app.pending != nil
+        if !browsing, let current, app.owner?.identical(to: c) == true, SelectionGuard.sameDraft(app.lastValue, current) {
+            next.syncVersions(app)
         }
         if app.running != nil || app.writing {
             next.phase = app.stage; next.elapsed = max(0, Int(Timing.now - app.started))
         } else if !browsing, app.retryWindowOpen(), app.retryPlan != nil,
-            app.retryField?.identical(to: c) == true, app.retryValue == current
+            app.retryField?.identical(to: c) == true, SelectionGuard.sameDraft(app.retryValue, current)
         {
             next.failure = app.note
         }
@@ -215,8 +241,10 @@ struct DeckStatus: Equatable {
         if page == .preview { page = .main }
     }
     func change(_ mutate: (inout RunOptions) -> Void) {
+        syncReview()
         let prior = plan
         var value = prior; mutate(&value)
+        if alwaysCompare { value.review = true }
         if prior.speed != value.speed || prior.style != value.style || prior.history != value.history {
             invalidate(requireReview: value.history.enabled)
             value.mask = nil
@@ -230,7 +258,7 @@ struct DeckStatus: Equatable {
         let n = rounds
         change { $0.choose(choice, rounds: n) }
     }
-    func show(_ route: DeckPage) { expanded = false; page = route; relayout() }
+    func show(_ route: DeckPage) { syncReview(); expanded = false; page = route; relayout() }
     func escape() {
         if page == .preview && busy {
             invalidate(requireReview: true); relayout()
@@ -248,7 +276,7 @@ struct DeckStatus: Equatable {
             owner?.recoveryNotice("输入框已变化，请点回原输入框")
             return nil
         }
-        if raw != draft { sync(c, browsing: false) }
+        if !SelectionGuard.sameDraft(raw, draft) { sync(c, browsing: false) }
         guard open else { return nil }
         return (c, raw)
     }
@@ -280,8 +308,9 @@ struct DeckStatus: Equatable {
         }
     }
     func save() {
-        guard plan.baseline == HistoryOptions.current else { close(); return }
-        plan.save(); plan.baseline = HistoryOptions.current
+        guard plan.baseline == RunOptions.load(defaults).baseline else { close(); return }
+        syncReview()
+        plan.save(in: defaults); plan.baseline = RunOptions.load(defaults).baseline
         hint = stale ? "默认已更新，请重新预览上文" : "已保存为默认设置"; show(.main)
     }
     func focus() {
@@ -304,14 +333,18 @@ struct DeckStatus: Equatable {
         if status.browsing { focus(); return }
         guard page == .main, active() != nil, canRun else { return }
         if status.pending { compare(); return }
+        syncReview()
         let selected = plan
         close(); app.trigger(options: selected)
     }
     func retry(_ failed: Bool) {
+        let offered = status.retryOriginal
         guard active() != nil, let app = owner else { return }
         if failed {
             close(); app.retryFailure()
-        } else if status.undo || status.pending {
+        } else if let offered, offered == status.retryOriginal,
+            offered == (app.pending?.revision ?? app.previous)?.id
+        {
             close(); app.trigger(retry: true)
         } else {
             hint = "原稿已失效，请核对当前草稿后重新优化"; relayout()

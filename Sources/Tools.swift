@@ -137,35 +137,70 @@ struct ModelSample {
         }.onDisappear { job?.cancel() }
     }
 }
+struct StableRelease: Decodable {
+    let tag: String
+    let body: String?
+    private let draft: Bool?
+    private let prerelease: Bool?
+    private enum CodingKeys: String, CodingKey {
+        case tag = "tag_name"
+        case body, draft, prerelease
+    }
+    static func parse(_ data: Data, status: Int) throws -> Self {
+        guard status == 200, let item = try? JSONDecoder().decode(Self.self, from: data),
+            item.draft != true, item.prerelease != true,
+            item.tag.range(of: #"\Av?[0-9]+\.[0-9]+\.[0-9]+\z"#, options: .regularExpression) != nil
+        else { throw Problem("未找到稳定版") }
+        return item
+    }
+    func newer(than version: String) -> Bool {
+        let plain = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        return plain.compare(version, options: .numeric) == .orderedDescending
+    }
+    static func latest() async throws -> Self {
+        try Task.checkCancellation()
+        guard PrivacyLevel.current != .local else { throw Problem("仅本机模式不联网检查更新") }
+        let url = URL(string: "https://api.github.com/repos/dapangzhou/QingGai/releases/latest")!
+        let (data, response) = try await V4Transport.boundedResponse(URLRequest(url: url))
+        try Task.checkCancellation()
+        return try parse(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+}
 struct CheckVersion: View {
-    @State var result = ""; @State var busy = false
-    @State var link = false
+    @AppStorage("v4.privacy") private var privacy = 0
+    @State private var result = ""
+    @State private var job: Task<Void, Never>?
+    @State private var link = false
+    private func stop() {
+        job?.cancel()
+        job = nil
+        link = false
+        result = ""
+    }
     var body: some View {
         Button("检查更新") {
+            stop()
             guard PrivacyLevel.current != .local else { result = "仅本机模式不联网检查更新"; return }
-            busy = true; link = false
-            Task {
-                defer { busy = false }
+            job = Task { @MainActor in
+                defer { if !Task.isCancelled { job = nil } }
                 do {
-                    let url = URL(string: "https://api.github.com/repos/dapangzhou/QingGai/releases/latest")!
-                    let (data, response) = try await V4Transport.boundedResponse(URLRequest(url: url))
-                    guard (response as? HTTPURLResponse)?.statusCode == 200,
-                        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                        let tag = json["tag_name"] as? String,
-                        tag.range(of: #"^v?\d+\.\d+\.\d+$"#, options: .regularExpression) != nil
-                    else { throw Problem("未找到稳定版") }
-                    let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-                    let current = QingGai.version
-                    link = ver.compare(current, options: .numeric) == .orderedDescending
-                    result =
-                        link
-                        ? "可用版本 " + tag + "\n" + String((json["body"] as? String ?? "").prefix(600))
-                        : "当前公开稳定版 " + tag + "，未发现更高版本。"
-                } catch { result = "检查失败，请稍后手动重试" }
+                    let release = try await StableRelease.latest()
+                    guard !Task.isCancelled, PrivacyLevel.current != .local else { return }
+                    link = release.newer(than: QingGai.version)
+                    result = link
+                        ? "可用版本 " + release.tag + "\n" + String((release.body ?? "").prefix(600))
+                        : "当前公开稳定版 " + release.tag + "，未发现更高版本。"
+                } catch {
+                    if !Task.isCancelled && PrivacyLevel.current != .local { result = "检查失败，请稍后手动重试" }
+                }
             }
-        }.disabled(busy)
+        }.disabled(job != nil)
+            .onChange(of: privacy) { _, mode in
+                if mode == PrivacyLevel.local.rawValue { stop() }
+            }
+            .onDisappear { stop() }
         if !result.isEmpty { Text(result).font(.callout) }
-        if link {
+        if link && privacy != PrivacyLevel.local.rawValue {
             Link(
                 "前往 GitHub 自行下载",
                 destination: URL(string: "https://github.com/dapangzhou/QingGai/releases/latest")!)
@@ -259,7 +294,6 @@ struct V4Controls: View {
     @AppStorage("v4.learn") var learn = false
     @AppStorage("v4.analyze") var analyze = false
     @AppStorage("v4.mask") var mask = false
-    @AppStorage("v4.noClarify") var skip = false
     @AppStorage("v4.placement") var mode = 0
     @AppStorage("v4.starColor") var custom = 0x7756eb
     @AppStorage("v4.accent") var accent = 0
@@ -304,7 +338,7 @@ struct V4Controls: View {
             Picker("回填策略", selection: $write) {
                 Text("智能判断").tag(0); Text("剪贴板兼容").tag(1); Text("隐私优先").tag(2); Text("仅预览").tag(3)
             }
-            Toggle("跳过日常澄清", isOn: $skip)
+            Text("优化会直接填回草稿。需要补充条件时，可主动打开「深度访谈」。").font(.caption)
         }
         Section("本机资料") {
             Toggle("提示确认重复的表达偏好", isOn: $learn)

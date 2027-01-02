@@ -1,25 +1,6 @@
 import AppKit
 import SwiftUI
 
-// AX ranges are UTF-16 offsets. A caret is a real snapshot, distinct from missing AX data.
-struct SelectionGuard: Equatable {
-    let range: NSRange
-    let text: String
-    init?(_ c: Composer, _ raw: String) {
-        self.init(range: c.selectedRange, text: c.selection, raw: raw)
-    }
-    init?(range: NSRange?, text: String?, raw: String) {
-        guard let range, range.location >= 0, range.length >= 0,
-            range.location <= raw.utf16.count, range.length <= raw.utf16.count - range.location,
-            let span = Range(range, in: raw), raw[span].utf16.elementsEqual((text ?? "").utf16)
-        else { return nil }
-        self.range = range
-        self.text = text ?? ""
-    }
-    @MainActor func valid(_ c: Composer, _ raw: String) -> Bool {
-        c.current(raw) && SelectionGuard(c, raw) == self && !c.embedded
-    }
-}
 struct HeldResult {
     let before: String, after: String, reason: String
     let created = Date()
@@ -107,13 +88,9 @@ struct HeldResult {
         for item in items { a.addButton(withTitle: item) }
         a.buttons.first?.keyEquivalent = "\u{1b}"
         a.buttons.last?.keyEquivalent = ""
-        return modal(a)
-    }
-    func modal(_ a: NSAlert) -> Int {
-        modalActive = true; ui.hide(); hot.set(false)
+        ui.hide(); hot.set(false)
         NSApp.activate(ignoringOtherApps: true)
         let result = a.runModal().rawValue - 1000
-        modalActive = false
         if NSApp.isActive, let pid = origin?.0.pid {
             NSRunningApplication(processIdentifier: pid)?.activate()
         }
@@ -126,29 +103,6 @@ struct HeldResult {
             try await Task.sleep(nanoseconds: 40_000_000)
         }
         throw Problem("输入区域发生变化，已停止")
-    }
-    func clarify(_ draft: String, _ questions: [Question]) throws -> String {
-        let a = NSAlert(); a.messageText = "确认影响结果的条件"; a.informativeText = "可自行输入或选用建议，留空的项目将不作假设。"
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 430, height: 68 * questions.count))
-        var fields = [NSComboBox]()
-        for (i, q) in questions.enumerated() {
-            let y = 68 * (questions.count - i - 1)
-            let t = NSTextField(labelWithString: q.title);
-            t.frame = NSRect(x: 0, y: y + 38, width: 425, height: 21)
-            let field = NSComboBox(frame: NSRect(x: 0, y: y + 7, width: 425, height: 27))
-            field.addItems(withObjectValues: q.options); field.placeholderString = "输入或选择";
-            fields.append(field)
-            box.addSubview(t); box.addSubview(field)
-        }
-        a.accessoryView = box; a.addButton(withTitle: "取消"); a.addButton(withTitle: "跳过");
-        a.addButton(withTitle: "继续优化")
-        let choice = modal(a); guard choice == 1 || choice == 2 else { throw CancellationError() }
-        return choice == 1
-            ? draft
-            : zip(questions, fields).reduce(draft) { s, p in
-                let v = TextPolicy.plain(p.1.stringValue);
-                return v.isEmpty ? s : s + "\n" + p.0.title + " " + v
-            }
     }
     func retain(_ raw: String, _ result: String, _ reason: String) {
         background = HeldResult(before: raw, after: result, reason: reason)

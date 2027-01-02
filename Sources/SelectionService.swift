@@ -44,7 +44,7 @@ struct SelectionReturn {
         review: Bool, writeMode: Int
     ) -> Bool {
         self.scope == scope && self.clipboard == clipboard && focused && !review
-            && (writeMode == 0 || writeMode == 1) && output.warnings.isEmpty
+            && (writeMode == 0 || writeMode == 1) && !output.keepsOriginal && output.warnings.isEmpty
             && raw.utf16.elementsEqual(draft.utf16) && !TextPolicy.sameContent(raw, output.text)
     }
 }
@@ -58,7 +58,8 @@ struct SelectionReturn {
 
     func optimizeAndReturn(_ packet: Delivery, beforeReturn: ((EditOutcome) -> Void)? = nil) {
         guard studio.pending?.confirmation == packet.confirmation else { return }
-        guard canOfferReturn, studio.returningFromDraft, packet.privacy.isolated, packet.history.count == 0 else {
+        guard canOfferReturn, studio.returningFromDraft, studio.pendingTarget?.fragment == nil,
+            packet.privacy.isolated, packet.history.count == 0 else {
             studio.notice = "返回设置已变化，请重新预览"
             studio.cancelPreview()
             return
@@ -71,6 +72,7 @@ struct SelectionReturn {
             studio.cancelPreview()
             return
         }
+        let focus = studio.focusRevision
         let ticket = SelectionReturn(
             scope: studio.scope, raw: studio.assembled,
             clipboard: NSPasteboard.general.changeCount)
@@ -81,8 +83,7 @@ struct SelectionReturn {
                 ticket.allowed(
                     scope: self.studio.scope, draft: self.studio.assembled,
                     output: result, clipboard: NSPasteboard.general.changeCount,
-                    focused: NSApp.isActive && self.studioWindow?.isKeyWindow == true
-                        && self.studio.page == 0,
+                    focused: self.studioFocused && self.studio.focusRevision == focus,
                     review: preferences.bool(forKey: "review"),
                     writeMode: preferences.integer(forKey: "v4.write"))
             else {

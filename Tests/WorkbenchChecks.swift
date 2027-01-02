@@ -35,7 +35,7 @@ import SwiftUI
         let list = ServiceList(profiles: [service, reviewer], selected: service.id)
         settings = [
             ServiceList.key: try JSONEncoder().encode(list), "review": false, "v4.write": 0, "v4.mask": false,
-            "v4.privacy": 0, "v4.routing": 0, "v4.preview": true, "v4.single": false, "v4.noClarify": false,
+            "v4.privacy": 0, "v4.routing": 0, "v4.preview": true, "v4.single": false,
             "v4.route.review": reviewer.id.uuidString, "v4.route.backup": reviewer.id.uuidString,
             "disableProfile3": false, Profile.general.key: "句子尽量简短", "blockedTerms3": "",
             "noHistory": false, "historyScope": 3, "alwaysHistory": true, "v4.days": 0, "v4.learn": false,
@@ -44,6 +44,7 @@ import SwiftUI
         configure()
         let owner = QingGai()
         try verifyPreview(owner.studio)
+        try verifyDirectEditing(owner)
         verifyAdoption(owner.studio)
         verifySummary(owner.studio)
         try layout(owner)
@@ -120,6 +121,257 @@ import SwiftUI
         expect((try? old.validate("新稿", pid: 5, bundle: "com.openai.codex", at: 601)) != nil, "599 秒")
         expect((try? old.validate("新稿", pid: 5, bundle: "com.openai.codex", at: 602)) == nil, "600 秒")
         m.reset(); m.library.loadFixture(LocalLibrary())
+    }
+    static func verifyDirectEditing(_ owner: QingGai) throws {
+        // This is the real macOS draft view, hosted offscreen. Only the key-window
+        // predicate passed to fillDraft is synthetic. No AX, clipboard or model access.
+        let m = owner.studio
+        let prefix = "甲🌕，保留前文", suffix = "后文也保留。"
+        let middle = "  " + draft + "\n"
+        let whole = prefix + middle + suffix
+        let selected = (whole as NSString).range(of: middle)
+        let result = "请对比几款电脑。"
+        let merged = prefix + "  " + result + "\n" + suffix
+        let edit = EditOutcome(text: result, warnings: ["检查否定条件"], decision: "初稿")
+        m.reset(whole, history: context); m.mode = .standard; m.speed = .smart; m.target = "通用"
+        let book = Notebook(title: "演示项目", note: "只限当前项目")
+        m.library.loadFixture(.init(books: [book], preferences: ["资料偏好"]))
+        m.library.selected = book.id
+        m.direction = "不应发送本方向"
+        m.answers[budget] = "4200 元"
+        let host = NSHostingView(rootView: StudioView(owner))
+        let rect = NSRect(x: 0, y: 0, width: 850, height: 655)
+        let window = NSWindow(
+            contentRect: rect, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.contentView = host; host.frame = rect
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        }
+        settle()
+        guard let view = m.draftEditor else { throw Problem("工作台未挂接原生草稿区") }
+        defer {
+            window.contentView = nil
+            m.draftEditor = nil
+            m.reset(); m.library.loadFixture(LocalLibrary()); configure()
+        }
+        expect(view.string == whole && view.isEditable && !view.isRichText, "工作台原生纯文本草稿")
+        view.setSelectedRange(selected)
+        let initial = m.draftID
+        owner.editorStar()
+        guard m.viewPreview, m.starPreview, let packet = m.pending,
+            let target = m.pendingTarget
+        else { throw Problem("选区首次授权未预览 " + m.notice) }
+        expect(target.fragment == draft && target.matches(m), "UTF-16 选区与编辑器匹配")
+        expect(packet.privacy.isolated && packet.history.count == 0 && packet.supplemental.isEmpty
+            && !packet.guide.preferences, "工作台选区只提交片段")
+        expect(packet.envelope.body == draft && !m.previewText.contains(prefix) && !m.previewText.contains(suffix)
+            && !m.previewText.contains("不应发送本方向") && !m.previewText.contains("4200")
+            && !m.previewText.contains("只限当前项目"), "预览不泄露旁文、补充或项目")
+        let key = try LocalCache.digest(packet, scope: m.scope.uuidString + "|" + draft)
+        m.cache.item = .init(key: key, edit: edit, date: Date())
+        var fills = 0
+        m.run(packet) { answer in
+            if m.fillDraft(answer, original: whole, id: m.scope, focused: true,
+                review: false, preview: false, capture: target)
+            { fills += 1 }
+        }
+        settle()
+        expect(fills == 1 && m.draft == merged && view.string == merged, "带提示的选区仅覆盖原处")
+        expect(m.original == draft && m.base == draft && m.text == result && m.canUndoDraft
+            && !m.showsResult && m.isFilled && !m.canAdopt, "回填只显示一次且可撤销")
+        expect(m.direction == "不应发送本方向" && m.answers[budget] == "4200 元", "不清除未发送的补充")
+        m.library.selected = nil
+        expect(!m.canUndoDraft, "撤销不能应用到其他项目")
+        m.library.selected = book.id
+        m.undoStar(); settle()
+        expect(view.string == whole && m.draftID == initial && view.selectedRange() == selected
+            && !m.showsResult && !m.canUndoDraft, "撤销恢复完整草稿和原选区")
+        let once = try DraftTarget(m)
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        expect(!once.matches(m) && !m.fillDraft(edit, original: whole, id: m.scope, focused: true,
+            review: false, preview: false, capture: once), "选区变化阻止直写")
+        view.setSelectedRange(selected)
+        expect(!once.matches(m), "移开后选回同一片段不能复用旧授权")
+        let fresh = try DraftTarget(m)
+        m.library.selected = nil
+        expect(!fresh.matches(m), "换项目不回填")
+        m.library.selected = book.id
+        view.setSelectedRange(NSRange(location: selected.location, length: 2))
+        expect((try? DraftTarget(m)) == nil, "空白选区不会扩大到全文")
+        view.setSelectedRange(selected)
+        owner.editorStar()
+        guard let stale = m.pending else { throw Problem("缺少旧选区预览") }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        m.run(stale) { _ in fills += 1 }
+        expect(fills == 1 && !m.working && m.pending == nil && m.draft == whole, "预览后改选区不发送")
+
+        m.reset(whole); settle()
+        view.setSelectedRange(selected)
+        configure(["v4.write": 3])
+        owner.editorStar()
+        guard let preview = m.pending else { throw Problem("缺少仅预览选区请求") }
+        let clean = EditOutcome(text: result, warnings: [], decision: "初稿")
+        m.cache.item = .init(
+            key: try LocalCache.digest(preview, scope: m.scope.uuidString + "|" + draft),
+            edit: clean, date: Date())
+        owner.runStar(preview)
+        expect(m.showsResult && m.currentFragment && m.text == result && m.draft == whole,
+            "仅预览中当前选区结果不是旧稿")
+        configure()
+        m.adoptResult(m.resultID)
+        expect(!m.resultIsCurrent && !m.canAdopt && m.draft == whole && m.starUndo == nil,
+            "退出仅预览也不能把选区结果覆盖到全文")
+        m.showResult(clean, raw: whole, source: .draft)
+        expect(!m.currentFragment && m.resultIsCurrent, "整稿结果不继承选区标记")
+        guard let previous = m.log.first else { throw Problem("未保存先前选区结果") }
+        m.restoreVersion(previous.id)
+        expect(m.currentFragment && !m.canAdopt, "恢复选区版本保留来源且不能覆盖全文")
+        m.draft += "新文字"
+        expect(!m.currentFragment && !m.canAdopt, "改稿后旧选区结果失效")
+
+        let leading = " \t\r\n\r\n\u{200b}", trailing = "\u{feff}\n\n　"
+        let combined = "👩🏽‍💻e\u{301}\r\n整理笔记。🌙"
+        let segment = leading + combined + trailing
+        for full in [false, true] {
+            let left = full ? "" : prefix, right = full ? "" : suffix
+            let input = left + segment + right
+            m.reset(input, history: context); settle()
+            let range = NSRange(location: left.utf16.count, length: segment.utf16.count)
+            view.setSelectedRange(range)
+            let target = try DraftTarget(m)
+            expect(target.fragment == TextPolicy.plain(combined), "多行选区保护组合字符")
+            owner.editorStar()
+            guard let p = m.pending else { throw Problem("缺少多行选区预览 " + m.notice) }
+            expect(p.privacy.isolated && p.history.count == 0 && !p.guide.preferences,
+                "全选和部分选择均不带上文或偏好")
+            m.cancelPreview()
+            let answer = EditOutcome(text: "  \n" + result + "\t", warnings: [], decision: "初稿")
+            expect(m.fillDraft(answer, original: input, id: m.scope, focused: true,
+                review: false, preview: false, capture: target), "多行选区可回填")
+            settle()
+            let expected = left + leading + result + trailing + right
+            expect(view.string.utf16.elementsEqual(expected.utf16), "保留首尾空白、CRLF、空段和零宽分隔符")
+            m.undoStar(); settle()
+            expect(view.string.utf16.elementsEqual(input.utf16) && view.selectedRange() == range,
+                "撤销保留原始组合字符与分隔符")
+        }
+        let edited = try DraftTarget(m), original = m.draft
+        m.draft += "继续编辑"
+        expect(!m.fillDraft(edit, original: original, id: m.scope, focused: true, review: false,
+            preview: false, capture: edited) && m.draft.hasSuffix("继续编辑"), "输入新文字后拒绝旧回包")
+        m.draft = original; settle()
+        expect(!edited.matches(m), "改回同一内容也不能回填旧结果")
+
+        // Use real offscreen selections. Local checks see the surrounding text,
+        // but a valid selection continues to send just the requested fragment.
+        for kind in ["跨项目词", "跨全局词", "凭据片段", "旁文附件", "选区外项目词", "确认期间新增保护词",
+                     "合并项目词", "合并全局词", "合并超长", "合并截断字符"] {
+            let left = kind == "凭据片段" ? "演示密码：" : "演示🐋"
+            let right = kind == "旁文附件" ? "末尾\u{fffc}" : "末尾玫瑰"
+            let input = left + draft + right
+            var project = book
+            if kind == "跨项目词" { project.terms = "🐋帮我" }
+            if kind == "合并项目词" { project.terms = "🐋请对比" }
+            if kind == "选区外项目词" { project.terms = "末尾玫瑰" }
+            configure(["blockedTerms3": kind == "跨全局词" ? "🐋帮我" : (kind == "合并全局词" ? "🐋请对比" : "")])
+            m.reset(input); m.library.loadFixture(.init(books: [project])); m.library.selected = project.id
+            settle()
+            view.setSelectedRange(NSRange(location: left.utf16.count, length: draft.utf16.count))
+            owner.editorStar()
+            if ["跨项目词", "跨全局词", "凭据片段", "旁文附件"].contains(kind) {
+                expect(m.pending == nil && !m.working && !m.viewPreview && m.draft == input, "拒绝提交 " + kind)
+                m.cancelPreview()
+                continue
+            }
+            guard let prepared = m.pending, let captured = m.pendingTarget else {
+                throw Problem("未生成选区预览 " + kind + m.notice)
+            }
+            expect(prepared.envelope.body == draft && !m.previewText.contains(right), "只取选区 " + kind)
+            m.cancelPreview()
+            if kind == "确认期间新增保护词" {
+                configure(["blockedTerms3": "🐋帮我"])
+                expect((try? m.validate(prepared, source: .draft, raw: draft, capture: captured)) == nil, kind)
+            } else {
+                let output = kind == "合并超长" ? String(repeating: "甲", count: 15999)
+                    : (kind == "合并截断字符" ? "\u{301}" + result : result)
+                let changed = m.fillDraft(
+                    .init(text: output, warnings: [], decision: "初稿"), original: input, id: m.scope,
+                    focused: true, review: false, preview: false, capture: captured)
+                let valid = kind == "选区外项目词"
+                expect(changed == valid && m.draft == (valid ? left + output + right : input)
+                    && m.canUndoDraft == valid, "选区合并保护 " + kind)
+            }
+        }
+        configure()
+        m.reset(sample)
+        settle()
+        let first = EditOutcome(text: response, warnings: ["否定"], decision: "初稿")
+        let next = EditOutcome(text: "比较两种方案的价格，别替我选。", warnings: [], decision: "复核")
+        for answer in [first, next] {
+            let raw = m.draft
+            let target = try DraftTarget(m)
+            m.showResult(answer, raw: raw, source: .draft)
+            expect(m.fillDraft(answer, original: raw, id: m.scope, focused: true, review: false,
+                preview: false, capture: target), "连续优化直接覆盖")
+            settle()
+            expect(m.draft == answer.text && !m.showsResult && m.canUndoDraft && !m.canAdopt,
+                "直接优化后只显示草稿")
+        }
+        m.undoStar(); settle()
+        expect(m.draft == first.text && !m.showsResult && !m.canUndoDraft, "连续优化只撤销最近一次")
+        m.undoStar(); expect(m.draft == first.text, "第二次撤销无效")
+
+        // A known pair of models does not need a repeated disclosure, except when
+        // the request adds project data, uses enhanced privacy or changes scope.
+        m.reset(draft); m.library.loadFixture(LocalLibrary()); settle()
+        owner.editorStar()
+        guard let known = m.pending, known.needsReviewConfirm else { throw Problem("缺少复核配置") }
+        m.cancelPreview()
+        let acknowledged: [String: Any] = ["v4.preview": false, Disclosure.signature(known): true]
+        configure(acknowledged)
+        expect(!Disclosure.requiresConfirmation(known), "已确认的复核组合不再反复弹窗")
+        m.cache.item = .init(
+            key: try LocalCache.digest(known, scope: m.scope.uuidString + "|" + m.assembled),
+            edit: edit, date: Date())
+        owner.editorStar()
+        expect(!m.viewPreview && m.pending == nil && m.text == result && m.draft == draft
+            && !m.canUndoDraft && m.page == 0 && m.notice.contains("原稿已保留"), "普通优化无多余步骤，离屏拒写")
+        // The submitted text includes the direction. Returning the bare draft still
+        // means no change, and losing focus must leave the same request ready to retry.
+        for step in ["原文", "失焦", "主动预览"] {
+            m.reset(draft); settle()
+            m.direction = "按预算对比"
+            m.answer(budget, "4200 元")
+            let request = m.assembled
+            m.prepare(preview: true)
+            guard let packet = m.pending else { throw Problem("缺少带调整要求的预览") }
+            let candidate = step == "原文" ? draft : result
+            m.cache.item = .init(
+                key: try LocalCache.digest(packet, scope: m.scope.uuidString + "|" + request),
+                edit: .init(text: candidate, warnings: [], decision: "初稿"), date: Date())
+            if step == "主动预览" {
+                m.run(packet)
+                expect(m.showsResult && m.direction.isEmpty, "主动预览生成改写后清空本次方向")
+            } else {
+                m.cancelPreview()
+                owner.editorStar()
+                expect(m.assembled == request && m.direction == "按预算对比"
+                    && m.notice.contains("原稿已保留"), step + "未回填时保留调整要求")
+            }
+            expect((step == "原文" ? !m.hasResult : m.text == candidate)
+                && m.draft == draft && m.answers[budget] == "4200 元"
+                && m.starUndo == nil && m.pending == nil && !m.viewPreview && !m.working,
+                step + "保留草稿和访谈且不新增撤销动作")
+        }
+        m.mode = .enhanced
+        owner.editorStar()
+        expect(m.viewPreview && !m.working, "隐私增强仍确认")
+        m.cancelPreview(); m.mode = .standard
+        m.library.loadFixture(.init(books: [book])); m.library.selected = book.id
+        owner.editorStar()
+        expect(m.viewPreview && m.pending?.supplemental.contains("只限当前项目") == true, "附加项目仍确认")
+        m.cancelPreview()
     }
     static func verifyAdoption(_ m: StudioModel) {
         m.reset()
