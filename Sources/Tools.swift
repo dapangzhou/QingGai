@@ -41,6 +41,36 @@ import UniformTypeIdentifiers
         }
     }
 }
+struct ModelSample {
+    let name: String
+    private(set) var unchanged = 0, changed = 0, flagged = 0, failed = 0
+    private(set) var elapsed: TimeInterval = 0
+    var total: Int { unchanged + changed + flagged + failed }
+    var average: Double { elapsed / Double(max(1, total)) }
+
+    mutating func add(_ edit: EditOutcome?, original: String, seconds: TimeInterval) {
+        elapsed += max(0, seconds)
+        guard let edit else { failed += 1; return }
+        if !edit.warnings.isEmpty {
+            flagged += 1
+        } else if TextPolicy.sameContent(original, edit.text) {
+            unchanged += 1
+        } else {
+            changed += 1
+        }
+    }
+    var line: String {
+        "\(name)　共 \(total) 条，原稿保留 \(unchanged)，无警告改写 \(changed)，提示核对 \(flagged)，失败 \(failed)，平均 \(String(format: "%.2f", average)) 秒"
+    }
+    static func summary(_ samples: [Self]) -> String {
+        guard let first = samples.first, first.total > 0, samples.count > 1,
+            samples.allSatisfy({ $0.failed == 0 && $0.total == first.total })
+        else { return "" }
+        let sorted = samples.sorted { $0.average < $1.average }
+        guard (sorted[0].average * 100).rounded() < (sorted[1].average * 100).rounded() else { return "" }
+        return "\n本组平均响应较快　" + sorted[0].name + "。速度和警告数不能代表改写质量。"
+    }
+}
 @MainActor struct LabView: View {
     @ObservedObject var store: ServiceStore
     @State var count = 3; @State var selection = Set<UUID>(); @State var report = "";
@@ -52,7 +82,7 @@ import UniformTypeIdentifiers
     ]
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Text("发送固定虚构草稿。按有效返回、关键限制检查及耗时初筛，不能替代人工评测。").foregroundStyle(.secondary)
+            Text("虚构草稿，每条最多请求一次。含警告的结果计入「提示核对」。需人工核对原意和实际回答。").foregroundStyle(.secondary)
             ForEach(store.list.profiles) { p in
                 Toggle(
                     p.name + " / " + p.receiver,
@@ -75,33 +105,33 @@ import UniformTypeIdentifiers
                 report = ""
                 job = Task {
                     defer { job = nil }
-                    var results = [(String, Int, Double)]()
-                    do {
-                        for model in models {
-                            let start = Date()
-                            var passed = 0
-                            for i in 0..<count {
-                                try Task.checkCancellation()
-                                let x = examples[i % 10] + ["", "，尽量简洁", "，用自然的语言"][i / 10]
+                    var results = [ModelSample]()
+                    for model in models {
+                        var sample = ModelSample(name: model.name)
+                        for i in 0..<count {
+                            if Task.isCancelled { report += "\n已停止"; return }
+                            let x = examples[i % 10] + ["", "，尽量简洁", "，用自然的语言"][i / 10]
+                            let start = Timing.now
+                            do {
                                 let packet = try Delivery(
                                     x, speed: .smart, style: .smart, service: model, mode: .isolated,
                                     forced: true)
                                 let r = try await Engine.edit(
                                     x, style: .smart, speed: .smart, record: true, service: model,
                                     delivery: packet)
-                                if r.warnings.isEmpty { passed += 1 }
+                                sample.add(r, original: x, seconds: Timing.now - start)
+                            } catch {
+                                if !Task.isCancelled && !(error is CancellationError) {
+                                    sample.add(nil, original: x, seconds: Timing.now - start)
+                                }
+                                report += sample.line + "\n已停止　" + error.localizedDescription
+                                return
                             }
-                            let elapsed = Date().timeIntervalSince(start) / Double(count)
-                            results.append((model.name, passed, elapsed))
-                            report +=
-                                "\(model.name)　无提示 \(passed)/\(count)　平均 \(String(format:"%.2f",elapsed)) 秒\n"
                         }
-                        if let fast = results.min(by: { $0.2 < $1.2 }),
-                            let best = results.max(by: { $0.1 < $1.1 })
-                        {
-                            report += "\n可优先试用　极速 · \(fast.0)　智能 · \(best.0)\n仅作建议，配置未变更。"
-                        }
-                    } catch { report += "\n已停止　" + error.localizedDescription }
+                        results.append(sample)
+                        report += sample.line + "\n"
+                    }
+                    report += ModelSample.summary(results)
                 }
             }
         }.onDisappear { job?.cancel() }
@@ -125,9 +155,7 @@ struct CheckVersion: View {
                         tag.range(of: #"^v?\d+\.\d+\.\d+$"#, options: .regularExpression) != nil
                     else { throw Problem("未找到稳定版") }
                     let ver = tag.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-                    let current =
-                        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                        ?? "4.0.3"
+                    let current = QingGai.version
                     link = ver.compare(current, options: .numeric) == .orderedDescending
                     result =
                         link
@@ -224,6 +252,7 @@ struct PricePanel: View {
 struct V4Controls: View {
     let owner: QingGai
     @AppStorage("v4.privacy") var privacy = 0
+    @State private var confirmClear = false
     @AppStorage("v4.days") var days = 0
     @AppStorage("v4.write") var write = 0
     @AppStorage("v4.preview") var preview = false
@@ -283,10 +312,17 @@ struct V4Controls: View {
                 Text("关闭").tag(0); ForEach([1, 7, 30], id: \.self) { Text("\($0) 天").tag($0) }
             }
             Button("管理本机资料") { owner.openStudio(2) }
-            Button("清除临时版本和缓存") {
-                owner.clearEdits(); owner.studio.cache.item = nil; owner.cached.item = nil;
-                owner.background = nil; status = "临时版本和缓存已清除"
-            }
+            Button("清除临时版本和缓存") { confirmClear = true }
+                .confirmationDialog("清除后无法撤销回填或找回先前版本。", isPresented: $confirmClear) {
+                    Button("清除临时记录", role: .destructive) {
+                        status =
+                            owner.clearTemporaryRecords()
+                            ? "已清除临时版本、撤销记录、暂存结果和缓存" : "请等当前任务完成后再清除"
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("保留工作台的当前草稿、当前结果和已保存的项目及历史记录。")
+                }
             Text(status).font(.caption)
         }
     }

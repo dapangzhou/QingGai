@@ -54,6 +54,27 @@ struct F {
         check(run(2, roots).first == Turn(user: "选项 A", assistant: "前文"), "按时序返回")
         check(run(5, [.answer("孤立答复"), .txt("忽略")]).isEmpty, "不确定角色不提交")
         check(run(5, roots, true).isEmpty, "取消终止")
+        let smart = HistoryOptions(enabled: true, automatic: true, scope: .related)
+        func selected(_ count: Int, recent: Bool = false, boundary: Bool = false) -> [Turn] {
+            var nodes = [F]()
+            for i in 1...count {
+                nodes.append(.user(boundary && i == 25 ? "新话题，看看绘画" : "话题\(i)"))
+                nodes.append(.answer("Q\(recent && i == count ? 1 : i)：A 文字 B 表格"))
+            }
+            let draft = "Q1：B"
+            let turns = run(Transcript.readLimit(draft, smart), nodes)
+            precondition(turns.count == min(60, count))
+            return Transcript.select(turns, draft: draft, options: smart).turns
+        }
+        for count in [20, 21, 45, 60, 61] {
+            let rows = selected(count)
+            check(count > 60 ? rows.isEmpty : rows.count == 1 && rows.first?.user == "话题1", "指代窗口 \(count)")
+        }
+        check(selected(45, recent: true).map(\.user) == ["话题45"], "近 20 轮有匹配不扩大")
+        check(selected(45, boundary: true).isEmpty, "跨话题不回溯")
+        check(
+            Transcript.readLimit("请解释月相。", smart) == 20 && Transcript.readLimit("Q1：B", options) == 5,
+            "智能与固定窗口")
         let library = (1...12).map { Turn(user: "设备\($0)", assistant: "答\($0)") }
         for s in [Scope.one, .three, .five, .ten] {
             let r = ContextRules.prepare(library, draft: d, scope: s)

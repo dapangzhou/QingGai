@@ -67,7 +67,7 @@ import SwiftUI
             cancel("standalone"); clearEdits()
             activeStamp = nil; retryStamp = nil; retryField = nil; retryValue = nil; retryPlan = nil
             paused = false; browsing = false
-            status.button?.toolTip = "轻改 4.0 候选 · 独立工作台"
+            status.button?.toolTip = "轻改 \(Self.version) 候选 · 独立工作台"
             lastFocus = "独立工作台 · 可通过服务导入选区"
             diagnose(false)
         }
@@ -79,6 +79,7 @@ import SwiftUI
 // Reuse the floating control in the workbench. It owns only this editor's draft.
 struct EditorStar: NSViewRepresentable {
     let working: Bool
+    var title = "优化并回填工作台草稿"
     let action: () -> Void
     func makeNSView(context: Context) -> Mist {
         let star = Mist(frame: .init(x: 0, y: 0, width: 52, height: 48))
@@ -92,7 +93,8 @@ struct EditorStar: NSViewRepresentable {
         settings.tools = false
         star.action = { key in if key == .optimize && !working { action() } }
         star.show(HUD(phase: working ? .generate : .idle), settings: settings)
-        star.toolTip = "一键优化，核对通过后回填工作台草稿"
+        star.toolTip = title
+        star.setAccessibilityLabel(title)
     }
     static func dismantleNSView(_ star: Mist, coordinator: ()) {
         star.action = nil
@@ -104,6 +106,9 @@ struct DraftUndo {
     let scope: UUID
     let before: String
     let after: String
+    var beforeID = UUID()
+    var answers: [String: String] = [:]
+    var direction = ""
     let created = Date()
     func matches(_ id: UUID, draft: String, now: Date = Date()) -> Bool {
         scope == id && (0..<600).contains(now.timeIntervalSince(created))
@@ -119,16 +124,21 @@ struct DraftUndo {
             edit.warnings.isEmpty, !TextPolicy.sameContent(original, edit.text),
             draft.utf16.elementsEqual(original.utf16), (try? TextPolicy.validate(edit.text)) != nil
         else { return false }
-        starUndo = DraftUndo(scope: scope, before: original, after: edit.text)
+        starUndo = DraftUndo(
+            scope: scope, before: original, after: edit.text, beforeID: draftID,
+            answers: answers, direction: direction)
         draft = edit.text
         notice = "已回填工作台草稿，可撤销。"
         return true
     }
     func undoStar() {
-        guard let undo = starUndo, !working, undo.matches(scope, draft: draft) else {
+        guard let undo = starUndo, !working, undo.matches(scope, draft: draft),
+            answers.values.allSatisfy({ TextPolicy.plain($0).isEmpty }), direction.isEmpty, !viewPreview, pending == nil
+        else {
             starUndo = nil; notice = "草稿已变化或已过期，未覆盖。"; return
         }
-        starUndo = nil; draft = undo.before
+        starUndo = nil; draft = undo.before; draftID = undo.beforeID
+        answers = undo.answers; direction = undo.direction
         notice = "已还原工作台草稿。聊天输入框中的粘贴请用 ⌘Z 撤销。"
     }
 }
@@ -149,7 +159,8 @@ struct DraftUndo {
     }
     func runStar(_ packet: Delivery) {
         let linked = studio.link != nil
-        if linked && !canOfferReturn {
+        guard studio.pending?.confirmation == packet.confirmation, studio.returningFromDraft else { return }
+        if (linked && !canOfferReturn) || keepResult || UserDefaults.standard.integer(forKey: "v4.write") == 3 {
             studio.run(packet)
             return
         }

@@ -142,5 +142,56 @@ import AppKit
             moved == nil && switched.writes == 1 && switched.b.string == switched.source, "switch on readback"
         )
         print("PASS 星光直写、同稿跨窗口与会话、切回、选区、撤销和回读", count)
+        // A delayed synthetic completion and two real offscreen text editors.
+        // This exercises the route and write guards, not host AX notifications.
+        let beforeMatrix = count
+        for mode in [ChatMode.chat, .codex] {
+            for fresh in [true, false] {
+                let destination = mode == .chat ? "https://chatgpt.com/c/" + uuid : thread
+                let origin = ConversationRoute(
+                    host: "com.openai.codex", window: fresh ? "" : destination,
+                    webURL: shell, webDocument: nil, mode: mode)
+                let resolved =
+                    fresh
+                    ? origin.allowsNewDraft(mode: mode, home: true, transcript: false, editor: true)
+                    : origin.confirmed(transcript: true, webComposer: true) != nil
+                check(resolved, mode.rawValue + " 新建或历史")
+                for scenario in ["stable", "away", "back", "typing", "range", "attachment"] {
+                    let field = Fixture()
+                    let reply = try await Engine.pipeline(
+                        field.source, style: .smart, history: .empty(""), speed: .quick
+                    ) { _ in
+                        try await Task.sleep(nanoseconds: 15_000_000)
+                        switch scenario {
+                        case "away": field.active = field.b
+                        case "back":
+                            field.active = field.b
+                            field.fence.check(field.active === field.a)
+                            field.active = field.a
+                        case "typing": field.a.string += "续写"
+                        case "range": field.a.setSelectedRange(NSRange(location: 0, length: 2))
+                        case "attachment": field.embedded = true
+                        default: break
+                        }
+                        return "请整理相同草稿🌙"
+                    }
+                    check(reply.warnings.isEmpty && reply.text != field.source, "模拟回包可用")
+                    let inserted = try? await field.run(field.source, reply.text)
+                    if scenario == "stable" {
+                        check(inserted == true && field.writes == 1 && field.a.string == reply.text, "只写一次")
+                        field.original = field.a.selectedRange()
+                        check(try await field.run(reply.text, field.source), "撤销本次回填")
+                        check(
+                            field.a.string.utf16.elementsEqual(field.source.utf16) && field.writes == 2,
+                            "逐字撤销")
+                    } else {
+                        check(inserted != true && field.writes == 0, "禁止写入 " + scenario)
+                        check(field.a.string == field.source + (scenario == "typing" ? "续写" : ""), "保留文字")
+                    }
+                    check(field.b.string == field.source, "不碰另一输入框")
+                }
+            }
+        }
+        print("PASS ChatGPT / Codex 新建和历史布局，延迟回包、切换、打字、选区、嵌入对象和撤销", count - beforeMatrix)
     }
 }

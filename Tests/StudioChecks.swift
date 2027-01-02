@@ -4,6 +4,11 @@ import CryptoKit
 @main @MainActor enum StudioChecks {
     static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        let defaults = UserDefaults.standard
+        let saved = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
+        defaults.setVolatileDomain(
+            ["v4.route.backup": ModelService.legacy.id.uuidString], forName: UserDefaults.argumentDomain)
         let owner = QingGai(), m = owner.studio
         let rect = CGRect(x: 0, y: 0, width: 850, height: 655)
         let window = NSWindow(
@@ -94,5 +99,58 @@ import CryptoKit
             cache.get(a)?.text == sample && cache.get(b) == nil
                 && cache.get(a, at: Date().addingTimeInterval(601)) == nil)
         print("PASS 本机资料加密回读、期限清除、项目隔离与缓存过期")
+        m.reset("当前草稿🌙", result: "当前结果🌙")
+        m.log = ["旧稿二", "旧稿一"].map { StudioVersion(text: $0, base: "旧稿", original: "旧稿", note: "") }
+        m.original = "旧稿一"; m.base = "旧稿二"
+        m.starUndo = DraftUndo(scope: m.scope, before: "旧稿一", after: m.draft)
+        let entry = SavedText(text: "主动保存的内容", draft: "手动原稿", kind: "手动")
+        let stored = LocalLibrary(
+            books: [Notebook(title: "测试项目", note: "项目要求", saves: [entry])],
+            preferences: ["模拟偏好"], history: [entry])
+        m.library.loadFixture(stored)
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let snapshot = try encoder.encode(m.library.data)
+        let revision = Revision(before: "旧聊天", after: "修订", at: Date(), style: .smart, speed: .smart)
+        owner.versions.add(revision); owner.stack = [revision.id]
+        owner.pending = (nil, revision, ["核对"]); owner.retryValue = sample
+        owner.background = HeldResult(before: sample, after: output, reason: "切换")
+        m.cache.item = .init(key: a, edit: .init(text: output, warnings: [], decision: "模拟"), date: Date())
+        owner.cached = m.cache
+        m.working = true
+        precondition(!owner.clearTemporaryRecords() && owner.previous != nil && m.log.count == 2)
+        m.working = false
+        precondition(owner.clearTemporaryRecords() && owner.previous == nil && owner.versions.items.isEmpty)
+        precondition(owner.pending == nil && owner.retryValue == nil && owner.background == nil)
+        precondition(owner.cached.item == nil && m.cache.item == nil && m.log.isEmpty && m.starUndo == nil)
+        m.page = 1; m.page = 0; m.undoStar()
+        let after = try encoder.encode(m.library.data)
+        precondition(m.draft == "当前草稿🌙" && m.text == "当前结果🌙" && m.original == m.draft && m.base == m.draft)
+        precondition(snapshot == after && m.log.isEmpty)
+        print("PASS 清除临时记录，忙时拒绝，保留当前稿件及已保存资料")
+        var sampleA = ModelSample(name: "甲"), sampleB = ModelSample(name: "乙")
+        for value in [sample, output] {
+            sampleA.add(.init(text: value, warnings: [], decision: "模拟"), original: sample, seconds: 1)
+            sampleB.add(.init(text: "专名被替换", warnings: [], decision: "模拟"), original: sample, seconds: 1)
+        }
+        precondition(sampleA.changed == 1 && sampleA.unchanged == 1 && sampleB.changed == 2)
+        precondition(
+            ModelSample.summary([sampleA, sampleB]).isEmpty && ModelSample.summary([sampleA]).isEmpty)
+        sampleA.add(.init(text: output, warnings: ["核对"], decision: "模拟"), original: sample, seconds: 2)
+        sampleB.add(.init(text: output, warnings: [], decision: "模拟"), original: sample, seconds: 1)
+        precondition(ModelSample.summary([sampleA, sampleB]).contains("较快　乙"))
+        sampleA.add(nil, original: sample, seconds: 42); sampleB.add(nil, original: sample, seconds: 1)
+        precondition(
+            sampleA.total == 4 && sampleA.failed == 1 && sampleA.flagged == 1 && sampleA.average == 11.5)
+        precondition(ModelSample.summary([sampleA, sampleB]).isEmpty)
+        print("PASS 模型评测分类、耗时、并列、错误与超时均不推荐模型")
+        for text in ["请解释 PPT 是什么意思。", "检查报价，不代表我是买方。"] {
+            m.reset(text); m.speed = .smart; m.prepare(override: .legacy)
+            precondition(m.quick.isEmpty && m.viewPreview)
+        }
+        m.reset("帮我买一台电脑。"); m.speed = .smart; m.prepare(override: .legacy)
+        precondition(m.quick.count == 2 && !m.viewPreview)
+        m.prepare(skip: true, override: .legacy, star: { _ in fatalError("应停在预览") })
+        precondition(m.quick.isEmpty && m.viewPreview && m.starPreview)
+        print("PASS 工作台日常澄清与星光跳过澄清")
     }
 }

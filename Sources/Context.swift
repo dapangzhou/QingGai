@@ -3,7 +3,7 @@ import Foundation
 
 enum Scope: Int, CaseIterable {
     case one = 1, three = 3, five = 5, ten = 10, related = 11
-    var label: String { self == .related ? "智能筛选 · 20 轮中选至多 5 轮" : "最近 \(rawValue) 轮" }
+    var label: String { self == .related ? "智能筛选 · 最多引用 5 轮" : "最近 \(rawValue) 轮" }
     var limit: Int { self == .related ? 20 : rawValue }
     static var current: Scope {
         get { Scope(rawValue: UserDefaults.standard.integer(forKey: "historyScope")) ?? .related }
@@ -100,6 +100,14 @@ enum ContextRules {
     static func continues(_ t: String) -> Bool {
         t.count <= 90 && continuation.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) != nil
     }
+    private static let explicitReference = try! NSRegularExpression(
+        pattern:
+            #"刚才|上面|上文|上述|原来|前文|以前的|之前|这个|这些|那[个些]|这[段件份套两几种次]|你说|它|继续|刚刚|再[一做帮说改]|前者|后者|其他|哪[个一]|改成|这[里点]|根据|第[一二三四五六七八九十0-9]|方案[一二三四五六七八九十0-9a-z]|\b(it|them|above|previous|these|those|that|this|again)\b|^(?:翻译|译)(?:为|成).{1,5}$|^(?:帮我|请)?(?:翻译|总结|润色|解释|分析|对比|比较|整理)一下[？?。]?$"#
+    )
+    private static let continuationTopics = try! NSRegularExpression(
+        pattern:
+            #"(上[一个面条轮次文述]|前[面文边者]|刚[才刚]|这样|这[些项件份个种段张套次点两块款里笔么家]的?|那[些个种段样么里]|该(?:问题|方案|内容|主题|人物|观点|部分|例子|作品)|其[中余]|后者|它|接着|基于(?:这|上|前|刚|已|你|原)|沿用|根据你|你说|你提|之前|结合(?:这|刚|上|前|你|已|现有)|提到的|再[帮做来给深分说改写补想细试生成优]|继续|深入一点|详细一点|展开[说讲一]|优化一下|精简一下|换个角度|按(?:照(?:你|上|前|该|我|已|刚|这|原)|它|此|我|你|原)|第二[点项条种个版]|第[一二三四五六七八九十0-9]+[条项版点个种套]|改成|制成|转成|做成|补充|对比一下|其他[的呢]|哪[个一]([个种套份]|方案|方法|版本|选择)?(更|好|合适|适合)|为什么呢|还有呢|推荐哪|选哪|哪一个[？?]?$|\b(it|them|above|previous|earlier|these|those|that|this|continue|again|more detail|same as|follow[ -]up|expand on|what about|redo|keep going)\b)"#
+    )
     static func followUp(_ draft: String) -> Bool {
         let d = TextPolicy.plain(draft).lowercased()
         if d.range(
@@ -125,10 +133,7 @@ enum ContextRules {
             of:
                 #"^(?:请|请你|帮我|请帮我|能否|可以)?(?:详细|具体|深入|简短|简单|全面|仔细)?(?:介绍|推荐|解释|比较|对比|分析|如何|为什么|怎么|什么是|说说|创作|写一|讲一|规划|翻译|润色|整理|总结|制定|生成|设计|做一|告诉我|给我|compare |explain |write |translate |what is |how to ).{2,}"#,
             options: .regularExpression) != nil,
-            d.range(
-                of:
-                    #"刚才|上面|上文|上述|原来|前文|以前的|之前|这个|这些|那[个些]|这[段件份套两几种次]|你说|它|继续|刚刚|再[一做帮说改]|前者|后者|其他|哪[个一]|改成|这[里点]|根据|第[一二三四五六七八九十0-9]|方案[一二三四五六七八九十0-9a-z]|\b(it|them|above|previous|these|those|that|this|again)\b|^(?:翻译|译)(?:为|成).{1,5}$|^(?:帮我|请)?(?:翻译|总结|润色|解释|分析|对比|比较|整理)一下[？?。]?$"#,
-                options: .regularExpression) == nil
+            explicitReference.firstMatch(in: d, range: NSRange(d.startIndex..., in: d)) == nil
         {
             return false
         }
@@ -176,10 +181,7 @@ enum ContextRules {
         {
             return true
         }
-        if d.range(
-            of:
-                #"(上[一个面条轮次文述]|前[面文边者]|刚[才刚]|这样|这[些项件份个种段张套次点两块款里笔么家]的?|那[些个种段样么里]|该(?:问题|方案|内容|主题|人物|观点|部分|例子|作品)|其[中余]|后者|它|接着|基于(?:这|上|前|刚|已|你|原)|沿用|根据你|你说|你提|之前|结合(?:这|刚|上|前|你|已|现有)|提到的|再[帮做来给深分说改写补想细试生成优]|继续|深入一点|详细一点|展开[说讲一]|优化一下|精简一下|换个角度|按(?:照(?:你|上|前|该|我|已|刚|这|原)|它|此|我|你|原)|第二[点项条种个版]|第[一二三四五六七八九十0-9]+[条项版点个种套]|改成|制成|转成|做成|补充|对比一下|其他[的呢]|哪[个一]([个种套份]|方案|方法|版本|选择)?(更|好|合适|适合)|为什么呢|还有呢|推荐哪|选哪|哪一个[？?]?$|\b(it|them|above|previous|earlier|these|those|that|this|continue|again|more detail|same as|follow[ -]up|expand on|what about|redo|keep going)\b)"#,
-            options: .regularExpression) != nil
+        if continuationTopics.firstMatch(in: d, range: NSRange(d.startIndex..., in: d)) != nil
         {
             return true
         }
@@ -389,6 +391,90 @@ enum ContextChoice: String, CaseIterable {
     case smart = "智能引用", fixed = "指定轮数", none = "仅草稿"
 }
 
+// Retry metadata lives only with the in-memory attempt/revision. Never persist the
+// original text, selected passage, project notes or preferences here.
+struct RetryScope: Equatable, Sendable {
+    enum Passage: Equatable, Sendable {
+        case whole
+        case selected(NSRange, reference: Bool)
+    }
+    var passage: Passage = .whole
+    var selectedOnly: Bool {
+        if case .selected(_, let reference) = passage { return !reference }
+        return false
+    }
+    var hasSelection: Bool {
+        if case .selected = passage { return true }
+        return false
+    }
+    var privacy: PrivacyPolicy
+    var mask: Bool
+    var single: Bool
+    var attachments: Data?
+    // Only what the user entered in the clarification sheet. Never store a copy of
+    // the draft or the selected history. Retry is tied to the same source and time window.
+    private struct Addition: Equatable, Sendable {
+        let digest: Data
+        let suffix: String
+        let created: Date
+    }
+    private var addition: Addition?
+    mutating func rememberClarification(from source: String, to confirmed: String, at date: Date = Date())
+        throws
+    {
+        _ = try TextPolicy.validate(confirmed)
+        guard confirmed.utf8.starts(with: source.utf8) else { throw Problem("原稿已变化，请重新确认补充要求") }
+        let suffix = String(decoding: confirmed.utf8.dropFirst(source.utf8.count), as: UTF8.self)
+        guard suffix.isEmpty || suffix.hasPrefix("\n") else { throw Problem("请重新确认补充要求") }
+        addition =
+            suffix.isEmpty
+            ? nil
+            : Addition(
+                digest: Data(SHA256.hash(data: Data(source.utf8))), suffix: suffix, created: date)
+    }
+    func clarified(_ source: String, at date: Date = Date()) throws -> String {
+        guard let addition else { return source }
+        guard (0..<600).contains(date.timeIntervalSince(addition.created)),
+            addition.digest == Data(SHA256.hash(data: Data(source.utf8)))
+        else { throw Problem("原稿已变或补充要求已过期，请重新优化") }
+        return try TextPolicy.validate(source + addition.suffix)
+    }
+
+    init(_ policy: PrivacyPolicy, previous: Self?, defaults: UserDefaults = .standard) {
+        privacy = policy
+        mask = defaults.bool(forKey: "v4.mask") || previous?.mask == true
+        single = defaults.bool(forKey: "v4.single") || previous?.single == true
+        passage = previous?.passage ?? .whole
+        attachments = previous?.attachments
+        addition = previous?.addition
+    }
+    func checkSelection(_ partial: Bool, range: NSRange?, original: String, current: String) throws {
+        switch passage {
+        case .selected(let expected, _):
+            guard partial, range == expected, original.utf16.elementsEqual(current.utf16) else {
+                throw Problem("原选区已变化，未提交。请重新选中文字后点优化")
+            }
+        case .whole:
+            guard !partial else { throw Problem("请取消选区再重试全文，或点优化重新选择范围") }
+        }
+    }
+    mutating func record(_ packet: Delivery) -> Bool {
+        let profile = packet.guide.frozenProfile ?? ""
+        let supplement = packet.guide.supplement
+        let receivers = [packet.main, packet.review].flatMap {
+            [$0.id.uuidString, (try? $0.endpoint().absoluteString) ?? "", $0.model]
+        }
+        let parts = receivers + [profile, supplement]
+        let signature = Data(SHA256.hash(data: Data(parts.map { "\($0.utf8.count)|" + $0 }.joined().utf8)))
+        let changed = attachments != nil && attachments != signature
+        attachments = signature
+        privacy = packet.privacy
+        mask = mask || packet.maskRequested
+        single = packet.cap == 1
+        return changed
+    }
+}
+
 struct RunOptions: Equatable, Sendable {
     var speed: Speed
     var style: Style
@@ -396,6 +482,7 @@ struct RunOptions: Equatable, Sendable {
     var review: Bool
     var baseline: HistoryOptions
     var mask: TurnMask? = nil
+    var retryScope: RetryScope? = nil
     var choice: ContextChoice {
         if !history.enabled { return .none }
         return history.automatic || history.scope == .related ? .smart : .fixed

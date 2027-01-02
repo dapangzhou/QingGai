@@ -27,7 +27,7 @@ enum Style: Int, CaseIterable, Sendable {
     }
     static func detect(_ raw: String) -> Style { Intent(raw).style }
 }
-enum Profile: String, CaseIterable {
+enum Profile: String, CaseIterable, Sendable {
     case general, format, evidence, explain, creative
     var name: String {
         switch self {
@@ -41,6 +41,12 @@ enum Profile: String, CaseIterable {
     var key: String { "expression3." + rawValue }
     var preset: String { "" }
     var value: String { UserDefaults.standard.string(forKey: key) ?? preset }
+    static func matched(_ fields: [Profile]) -> String {
+        guard !fields.isEmpty, !UserDefaults.standard.bool(forKey: "disableProfile3") else { return "" }
+        return fields.map { $0.value }.filter {
+            !$0.isEmpty && !Privacy.secret($0) && !Privacy.restricted($0)
+        }.map { Privacy.mask(String($0.prefix(500))) }.joined(separator: " ")
+    }
     static func selected(_ style: Style, analysis: Bool) -> [Profile] {
         var result: [Profile] = [.general]
         if style == .organize { result.append(.format) }
@@ -148,14 +154,10 @@ struct Intent: Sendable {
         if tasks.contains(.compare) && tasks.first == .organize { return .compare }
         return tasks.first?.style ?? .smart
     }
-    init(_ raw: String) {
-        // Material in a quote or a code block must not choose the editing strategy.
-        let editable = RequestText.visible(Material(raw).masked)
-        size = editable.count
-        let (s, blocked) = RequestText.split(editable.lowercased())
-        excluded = blocked
-        func has(_ p: String) -> Bool { s.range(of: p, options: .regularExpression) != nil }
-        let rules: [(Kind, String)] = [
+    // Compile the fixed patterns once. All matches use the same full UTF-16
+    // range. Only the rules are shared between drafts.
+    private static let rules: [(Kind, NSRegularExpression)] =
+        ([
             (.translate, #"翻译|译[为成]|翻成|英译中|中译英|\btranslate\b|traduire|翻訳"#),
             (.edit, #"润色|改写|缩短|压缩|改得|改成.{0,4}(语气|口语)|\b(shorten|rephrase|rewrite|polish)\b"#),
             (.summary, #"总结|摘要|概括|提炼|归纳|summari[sz]e|\btl;dr\b"#),
@@ -181,28 +183,47 @@ struct Intent: Sendable {
             (.organize, #"整理|梳理|步骤|大纲|列出|列举|清单|表格|outline|organi[sz]e"#),
             (.write, #"写|拟一|起草|撰写|措辞|拟定|\b(write|draft|compose)\b"#),
             (.ask, #"如何|怎么|能否|是否|怎样|哪里|哪个|什么|吗|多少|[?？]|how to|what is"#),
-        ]
+        ] as [(Kind, String)]).map { ($0.0, try! NSRegularExpression(pattern: $0.1)) }
+    private static let shortForm = try! NSRegularExpression(pattern: #"写(?:一[份篇段则]|个)?(?:摘要|总结|概括)"#)
+    private static let briefRule = try! NSRegularExpression(
+        pattern: #"精简|简短|简洁|一句话|简要|简明|很短|极短|[一二两三123]句话|简略|言简意赅|少于|以内|只[要输出给]|brief|concise|short|only"#)
+    private static let fixedRule = try! NSRegularExpression(
+        pattern:
+            #"指定立场|站在|从.{1,12}的立场|扮演|为.{1,12}辩护|支持方|反对方|正方|反方|假设.{0,20}成立|以.{1,18}为前提|主张|立场是|argue for|assume that|in favor of"#
+    )
+    private static let biasedRule = try! NSRegularExpression(
+        pattern: #"证实|证明|一定|肯定|最好|注定|必然|毫无疑问|显然|绝对|definitely|necessarily|always better|obviously"#)
+    private static let detailRule = try! NSRegularExpression(
+        pattern: #"全面|深入|详细|多维度|复杂|多角度|系统性|多个方案|分步骤|仔细分析|in detail|in depth|step.by.step"#)
+    init(_ raw: String) {
+        // Material in a quote or a code block must not choose the editing strategy.
+        let editable = RequestText.visible(Material(raw).masked)
+        size = editable.count
+        let (s, blocked) = RequestText.split(editable.lowercased())
+        excluded = blocked
+        let whole = NSRange(location: 0, length: s.utf16.count)
+        func has(_ rule: NSRegularExpression) -> Bool {
+            rule.firstMatch(in: s, range: whole) != nil
+        }
         var found = [(Int, Kind)]()
-        for (kind, pattern) in rules {
-            if let r = s.range(of: pattern, options: .regularExpression) {
-                let offset = r.lowerBound.utf16Offset(in: s)
+        for (kind, pattern) in Self.rules {
+            if let match = pattern.firstMatch(in: s, range: whole) {
+                let offset = match.range.location
                 // A request to write a poem or code is one task.
                 found.append((offset, kind))
             }
         }
         if found.contains(where: { [Kind.create, .visual, .code, .plan].contains($0.1) })
-            || has(#"写(?:一[份篇段则]|个)?(?:摘要|总结|概括)"#)
+            || has(Self.shortForm)
         {
             found.removeAll { $0.1 == .write }
         }
         if found.count > 1 { found.removeAll { $0.1 == .ask } }
         tasks = found.sorted { $0.0 < $1.0 }.map { $0.1 }
-        brief = has(#"精简|简短|简洁|一句话|简要|简明|很短|极短|[一二两三123]句话|简略|言简意赅|少于|以内|只[要输出给]|brief|concise|short|only"#)
-        fixed = has(
-            #"指定立场|站在|从.{1,12}的立场|扮演|为.{1,12}辩护|支持方|反对方|正方|反方|假设.{0,20}成立|以.{1,18}为前提|主张|立场是|argue for|assume that|in favor of"#
-        )
-        biased = has(#"证实|证明|一定|肯定|最好|注定|必然|毫无疑问|显然|绝对|definitely|necessarily|always better|obviously"#)
-        detailed = has(#"全面|深入|详细|多维度|复杂|多角度|系统性|多个方案|分步骤|仔细分析|in detail|in depth|step.by.step"#)
+        brief = has(Self.briefRule)
+        fixed = has(Self.fixedRule)
+        biased = has(Self.biasedRule)
+        detailed = has(Self.detailRule)
         follow = ContextRules.followUp(raw)
     }
 }
@@ -260,12 +281,7 @@ struct Plan: Sendable {
         } else {
             depth = .clarify
         }
-        var profile = ""
-        if !UserDefaults.standard.bool(forKey: "disableProfile3") {
-            profile = Profile.selected(style, analysis: analysis).map { $0.value }.filter {
-                !$0.isEmpty && !Privacy.secret($0) && !Privacy.restricted($0)
-            }.map { Privacy.mask(String($0.prefix(500))) }.joined(separator: " ")
-        }
+        let profile = Profile.matched(Profile.selected(style, analysis: analysis))
         return Plan(
             speed: speed, style: style, analysis: analysis, complex: complex, profile: profile, intent: i,
             depth: depth, repeated: repeated,
@@ -285,6 +301,11 @@ struct Plan: Sendable {
         if analysis && !compactComparison { p.append("未经证实的预设是待验证的问题。优先直接问判断的依据。可补充有区分度的比较维度和验证途径，尊重已有优先级，不代用户决定权重或选择。") }
         if analysis && intent.biased {
             p.append("若用户正在检验一个绝对结论，保留待检验的主张，要求说明成立条件、支持证据和反例，不暗示已证实。")
+            if speed == .smart && !repeated && !length.follow && !intent.brief && !intent.detailed
+                && intent.size <= 40 && intent.tasks == [.analyze]
+            {
+                p.append("这是一句简短的判断题。改写用一两句说清判断、可核实的依据和反例即可。不展开指标清单或研究计划。")
+            }
         }
         if intent.tasks.contains(.translate) || intent.tasks.contains(.edit) {
             p.append("保留原语言的指令及待处理材料。不要交付译文或润色成品。")

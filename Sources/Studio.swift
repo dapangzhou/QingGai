@@ -24,18 +24,98 @@ struct GlassSurface: ViewModifier {
         }
     }
 }
+// Keep comparison text and warnings with their result. None of these snapshots are serialized.
+struct StudioVersion: Identifiable {
+    let id = UUID()
+    let text: String
+    let base: String
+    let original: String
+    let note: String
+    var hasSource = true
+    var limits: StudioLimits?
+    var outcome: EditOutcome?
+    var originID: UUID?
+    var startingText: String?
+    var reviewSource = false
+}
+struct StudioLimits {
+    let draftID: UUID?
+    let turns: TurnMask
+    var retry: RetryScope
+
+    init(_ packet: Delivery, draftID: UUID?) {
+        self.draftID = draftID
+        turns = packet.selectedTurns
+        retry = RetryScope(packet.privacy, previous: nil)
+        _ = retry.record(packet)
+    }
+    func history(_ supplied: History) throws -> History {
+        guard !turns.selected.isEmpty, supplied.count > 0 else { return .empty("不附带上文") }
+        return try turns.filter(supplied)
+    }
+}
 @MainActor final class StudioModel: ObservableObject {
+    enum Source { case draft, original, result }
+    private var pendingSource = Source.draft
+    private var pendingForce = false
+    @Published private(set) var resultNote = ""
+    private(set) var outcome: EditOutcome?
+    private var originID: UUID?
+    private var startingText: String?
+    private(set) var reviewSource = false
+    var hasResult: Bool { startingText != nil || !text.isEmpty }
+    var returningFromDraft: Bool { pendingSource == .draft }
+    @Published private(set) var resultID = UUID()
+    private var changeUndo: (before: String, after: String)?
+    private func newResult(_ edit: EditOutcome?, origin: UUID?, start: String? = nil, review: Bool = false) {
+        startingText = start ?? edit?.text ?? (text.isEmpty ? nil : text)
+        reviewSource = review
+        outcome = edit; originID = origin; changeUndo = nil; resultID = UUID()
+    }
+    private var limits: StudioLimits?
+    // Normal edits create a new identity. A verified star undo restores the previous one.
+    var draftID = UUID()
+    @Published private(set) var hasSource = true
     @Published var page = 0; @Published var expanded = true; @Published var step = 0;
     @Published var answers = [String: String]()
-    @Published var draft = ""; @Published var text = ""; @Published var notice = "";
+    @Published var draft = "" {
+        didSet {
+            guard !oldValue.utf8.elementsEqual(draft.utf8) else { return }
+            draftID = UUID()
+            if starUndo?.matches(scope, draft: draft) == false { starUndo = nil }
+            let dropped = answers.values.contains { !TextPolicy.plain($0).isEmpty }
+            step = 0; answers = [:]; quick = []
+            notice = ""
+            if !direction.isEmpty {
+                direction = ""
+                notice = "草稿已更改，已清除上次的调整要求。"
+            }
+            if dropped { notice = "草稿已更改，已清除先前的补充和调整要求。" }
+            if !hasResult { original = draft }
+        }
+    }
+    @Published var text = "" {
+        didSet {
+            if let changeUndo, !changeUndo.after.utf8.elementsEqual(text.utf8) { self.changeUndo = nil }
+        }
+    }
+    @Published var notice = ""
     @Published var direction = ""; @Published var partial = ""; @Published var display = 0
     @Published var quick = [Question]()
     @Published var viewPreview = false; @Published var previewText = ""
     @Published var working = false
     @Published var target = "通用"; @Published var speed = Speed.current
-    @Published var references = History.empty("独立工作台")
+    private var referenceSettings = HistoryOptions.current
+    @Published var references = History.empty("独立工作台") {
+        didSet { referenceSettings = .current }
+    }
+    var allowedHistory: History {
+        if policy.isolated { return .empty("完全隔离") }
+        guard referenceSettings.enabled && referenceSettings == .current else { return .empty("上文设置已变化") }
+        return references
+    }
     @Published var mode = PrivacyLevel.current
-    @Published var log = [String]()
+    @Published var log = [StudioVersion]()
     @Published var base = ""
     @Published var started = Date()
     var job: Task<Void, Never>?
@@ -51,26 +131,187 @@ struct GlassSurface: ViewModifier {
     var original = ""
     var questions: [Question] { Question.ask(draft, deep: true, answers: answers) }
     var policy: PrivacyPolicy { PrivacyPolicy(mode, project: library.book?.privacy, onlyDraft: link != nil) }
-    var assembled: String {
+    var confirmedQuestions: [Question] {
+        guard !answers.isEmpty else { return [] }
+        return questions.filter { !TextPolicy.plain(answers[$0.title] ?? "").isEmpty }
+    }
+    var hasWork: Bool {
+        !draft.isEmpty || !text.isEmpty || !answers.isEmpty || !direction.isEmpty || !log.isEmpty
+            || step > 0 || !quick.isEmpty || starUndo != nil || link != nil || references.count > 0
+    }
+    func needsReplacement(_ seed: String, result: String) -> Bool {
+        (!draft.isEmpty && !draft.utf8.elementsEqual(seed.utf8))
+            || (!text.isEmpty && !text.utf8.elementsEqual(result.utf8))
+            || !answers.isEmpty || !direction.isEmpty || !log.isEmpty || step > 0
+            || !quick.isEmpty || starUndo != nil || link != nil || references.count > 0
+            || outcome != nil || library.selected != nil
+    }
+    func importDraft(_ value: String?) {
+        guard !working, !viewPreview, pending == nil, draft.isEmpty, answers.isEmpty,
+            direction.isEmpty, link == nil
+        else { return }
+        guard let value, !TextPolicy.plain(value).isEmpty else { notice = "剪贴板里没有可粘贴的文字。"; return }
+        draft = value
+        notice = "已粘贴到草稿，尚未发送。"
+    }
+    func attachHeldNote(_ note: String) {
+        guard !text.isEmpty, outcome == nil, !note.isEmpty else { return }
+        resultNote = note
+    }
+    var resultIsCurrent: Bool {
+        hasSource && sameDraft && original.utf8.elementsEqual(confirmedDraft.utf8)
+    }
+    var resultWasEdited: Bool {
+        guard let startingText else { return false }
+        return !startingText.utf8.elementsEqual(text.utf8)
+    }
+    var canUndoDraft: Bool {
+        starUndo?.matches(scope, draft: draft) == true
+            && answers.values.allSatisfy { TextPolicy.plain($0).isEmpty }
+            && direction.isEmpty && !viewPreview && !working
+    }
+    func answer(_ title: String, _ value: String) {
+        guard !working, !viewPreview, pending == nil else { return }
+        answers[title] = value.isEmpty ? nil : value
+        if title == "这次最想得到什么？" {
+            let relevant = Set(questions.map(\.title))
+            answers = answers.filter { relevant.contains($0.key) }
+        }
+    }
+    var isFilled: Bool {
+        starUndo?.matches(scope, draft: draft) == true && draft.utf8.elementsEqual(text.utf8)
+    }
+    var canAdopt: Bool {
+        guard let outcome, outcome.warnings.isEmpty, !working, !viewPreview, pending == nil,
+            page == 0, link == nil, direction.isEmpty, !reviewSource, !resultWasEdited, resultIsCurrent,
+            !UserDefaults.standard.bool(forKey: "review"),
+            UserDefaults.standard.integer(forKey: "v4.write") != 3,
+            !TextPolicy.sameContent(draft, text), !TextPolicy.sameContent(base, text),
+            (try? TextPolicy.validate(text)) != nil,
+            !Privacy.restricted(
+                text,
+                terms: library.book?.terms.components(separatedBy: .newlines).filter { !$0.isEmpty } ?? [])
+        else { return false }
+        return true
+    }
+    func adoptResult(_ id: UUID) {
+        guard canAdopt, id == resultID, let outcome else {
+            notice = "请核对当前草稿、补充要求和结果，原稿已保留。"; return
+        }
+        _ = fillDraft(outcome, original: draft, id: scope, focused: true, review: false, preview: false)
+    }
+    func restoreChange(_ edit: Changes.Edit, review: Changes.Review, id: UUID) {
+        guard !working, !viewPreview, pending == nil, page == 0, hasSource, id == resultID,
+            !edit.isCoarse, let value = review.reverting(edit, from: base, in: text),
+            !TextPolicy.plain(value).isEmpty
+        else {
+            notice = "改动已变化、涉及合并区段或会清空结果，请在阅读页核对。"; return
+        }
+        changeUndo = (text, value); text = value
+        notice = "已还原这一处，草稿未变。"
+    }
+    var canUndoChange: Bool { changeUndo != nil }
+    func undoChange() {
+        guard !working, !viewPreview, pending == nil, page == 0, let changeUndo,
+            changeUndo.after.utf8.elementsEqual(text.utf8)
+        else { return }
+        self.changeUndo = nil; text = changeUndo.before; notice = "已撤销刚才的还原。"
+    }
+    private var confirmedDraft: String {
+        guard !answers.isEmpty else { return draft }
         var s = draft
         let decisions = questions.compactMap { q -> String? in
             guard let a = answers[q.title], !TextPolicy.plain(a).isEmpty else { return nil }
             return q.title + " " + a
         }
         if !decisions.isEmpty { s += "\n已确认的补充要求\n" + decisions.joined(separator: "\n") }
-        if !direction.isEmpty { s += "\n本次修改要求：" + direction }
         return s
+    }
+    private var sameDraft: Bool {
+        if let originID { return originID == draftID }
+        if let limits { return limits.draftID == draftID }
+        return original.utf8.elementsEqual(draft.utf8)
+    }
+    var assembled: String { input(.draft) }
+    private func input(_ source: Source) -> String {
+        let start: String
+        switch source {
+        case .draft: start = confirmedDraft
+        case .result: start = text
+        case .original: start = sameDraft ? confirmedDraft : original
+        }
+        return direction.isEmpty ? start : start + "\n本次修改要求：" + direction
+    }
+    private func archiveCurrent() {
+        guard hasResult && !text.isEmpty else { return }
+        log.insert(
+            StudioVersion(
+                text: text, base: hasSource ? base : "", original: hasSource ? original : "",
+                note: resultNote, hasSource: hasSource, limits: limits,
+                outcome: outcome, originID: originID, startingText: startingText, reviewSource: reviewSource),
+            at: 0)
+        if log.count > 5 { log.removeLast() }
+    }
+    func restoreVersion(_ id: UUID) {
+        guard !working, !viewPreview, pending == nil, let i = log.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        let value = log.remove(at: i)
+        archiveCurrent()
+        text = value.text; base = value.base; original = value.original; resultNote = value.note
+        hasSource = value.hasSource; limits = value.limits; display = 0
+        newResult(
+            value.outcome, origin: value.originID, start: value.startingText, review: value.reviewSource)
+        let hadDirection = !direction.isEmpty
+        direction = ""
+        notice = value.note.isEmpty ? "已切换先前版本" : "先前版本 · " + value.note
+        if hadDirection { notice += " · 已清除上版的调整要求" }
+    }
+    func showResult(
+        _ edit: EditOutcome, raw: String, source: Source, packet: Delivery? = nil, cached: Bool = false
+    ) {
+        let needsCheck =
+            source == .result && (reviewSource || resultWasEdited || outcome?.warnings.isEmpty != true)
+        let current = source == .draft || (source == .original && sameDraft)
+        let root = current ? confirmedDraft : (hasSource ? original : text)
+        let sourceID = current ? draftID : (originID ?? limits?.draftID)
+        let message = ([edit.decision] + edit.warnings).joined(separator: " · ")
+        if !text.utf8.elementsEqual(edit.text.utf8) || !base.utf8.elementsEqual(raw.utf8)
+            || !original.utf8.elementsEqual(root.utf8) || originID != sourceID || resultNote != message
+            || reviewSource != needsCheck || resultWasEdited
+        {
+            archiveCurrent()
+        }
+        text = edit.text; base = raw; original = root; hasSource = true; display = 0
+        limits = packet.map { StudioLimits($0, draftID: sourceID) }
+        newResult(edit, origin: sourceID, review: needsCheck)
+        resultNote = message
+        notice = cached ? "已复用刚才的结果，未发起新请求。" : message
     }
     func reset(_ raw: String = "", result: String = "", tab: Int = 0, history: History = .empty("独立工作台")) {
         job?.cancel(); job = nil; working = false; scope = UUID(); cache.item = nil
-        draft = raw; original = raw; text = result; base = raw; page = tab; step = 0; direction = ""; log = []
-        answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil; link = nil
-        pending = nil; starUndo = nil; starPreview = false
+        draft = raw; draftID = UUID(); original = raw; text = result; base = raw; page = tab; step = 0;
+        direction = ""; log = []
+        answers = [:]; quick = []; references = history; notice = ""; partial = ""; sourceDocument = nil;
+        link = nil
+        pending = nil; pendingSource = .draft; starUndo = nil; starPreview = false
+        resultNote = ""; limits = nil; hasSource = true
+        newResult(nil, origin: result.isEmpty ? nil : draftID)
         viewPreview = false; previewText = ""; mode = .current; library.selected = nil;
         library.suggestion = ""; display = 0
     }
+    func clearTemporaryRecords() {
+        log = []; starUndo = nil; cache.item = nil
+        hasSource =
+            text.isEmpty
+            || (hasSource && base.utf8.elementsEqual(draft.utf8) && original.utf8.elementsEqual(draft.utf8))
+        original = draft; base = draft; resultNote = ""; display = 0
+        limits = nil; newResult(nil, origin: hasSource ? draftID : nil)
+        previewText = ""; pending = nil; pendingSource = .draft; starPreview = false; viewPreview = false
+        notice = "临时版本已清除，当前草稿和结果已保留。"
+    }
     func changeProject(_ id: UUID?) {
-        guard !working else { return }
+        guard !working, !viewPreview, pending == nil else { return }
         let doc = sourceDocument
         reset(tab: page)
         sourceDocument = doc
@@ -84,87 +325,137 @@ struct GlassSurface: ViewModifier {
         mode = PrivacyLevel.resolve(.current, project: library.book?.privacy)
     }
     func revise(original useOriginal: Bool) {
-        let source = useOriginal ? original : text
-        guard !working, !source.isEmpty else { return }
-        draft = source; answers = [:]; quick = []
-        prepare(force: true, skip: true)
+        guard !working, !viewPreview, !TextPolicy.plain(useOriginal ? original : text).isEmpty,
+            !useOriginal || hasSource
+        else { return }
+        prepare(force: true, skip: true, source: useOriginal ? .original : .result)
     }
     func prepare(
-        force: Bool = false, preview: Bool = false, skip: Bool = false, override: ModelService? = nil, star: ((Delivery) -> Void)? = nil
+        force: Bool = false, preview: Bool = false, skip: Bool = false, override: ModelService? = nil,
+        source: Source = .draft, star: ((Delivery) -> Void)? = nil
     ) {
-        guard !working else { return }
+        guard !working, !viewPreview, pending == nil else { return }
+        if source == .draft && TextPolicy.plain(draft).isEmpty { notice = "请先输入草稿。"; return }
+        pendingSource = source
+        pendingForce = source != .draft || override != nil || (force && star == nil)
         do {
-            let raw = try TextPolicy.validate(assembled)
-            if !preview && references.count == 0 && Guidance.local(raw) != nil && !force {
-                text = raw; base = raw; notice = "原稿已清楚，未调用模型"; return
+            if references.count > 0 && (!referenceSettings.enabled || referenceSettings != .current) {
+                references = .empty("上文设置已变化")
+            }
+            let prior = source == .draft ? nil : limits
+            let h = try prior?.history(allowedHistory) ?? allowedHistory
+            let raw = try TextPolicy.validate(input(source))
+            if !preview && h.count == 0 && Guidance.local(raw) != nil && !force {
+                quick = []; page = 0
+                showResult(.init(text: raw, warnings: [], decision: "原稿已清楚，未调用模型"), raw: raw, source: source)
+                direction = ""
+                return
             }
             if page == 0 && !skip && !preview && !UserDefaults.standard.bool(forKey: "v4.noClarify")
-                && answers.isEmpty && references.count == 0 && speed != .quick
+                && confirmedQuestions.isEmpty && h.count == 0 && speed != .quick
             {
                 quick = Question.ask(raw)
                 if !quick.isEmpty { return }
             }
             quick = []
-            let h = policy.isolated ? .empty("完全隔离") : references
             let delivery = try Delivery(
                 raw, history: h, speed: speed, style: Style.current,
                 service: override ?? ServiceList.load().current, mode: mode, target: target,
                 extra: library.details(library.book, mode),
                 terms: library.book?.terms.components(separatedBy: .newlines) ?? [], forced: override != nil,
-                projectPrivacy: library.book?.privacy, onlyDraft: link != nil)
-            if preview || (link != nil && star == nil) || h.count > 0 || UserDefaults.standard.bool(forKey: "v4.preview")
-                || delivery.needsReviewConfirm || policy.enhanced || override != nil
+                projectPrivacy: library.book?.privacy, onlyDraft: link != nil,
+                retry: prior?.retry, route: override == nil ? .configured : .backup,
+                projectID: library.book?.id)
+            var previous = prior?.retry
+            let changed = previous?.record(delivery) == true
+            let differentInput =
+                source != .draft
+                && (prior == nil || !raw.utf8.elementsEqual(TextPolicy.plain(assembled).utf8))
+            if preview || changed || differentInput || (link != nil && star == nil) || h.count > 0
+                || UserDefaults.standard.bool(forKey: "v4.preview")
+                || delivery.needsReviewConfirm || delivery.privacy.enhanced || override != nil
                 || !delivery.guide.supplement.isEmpty || !Disclosure.allowed(delivery)
             {
-                previewText = try delivery.preview(); pending = delivery; starPreview = star != nil; viewPreview = true; return
+                previewText = try delivery.preview(); pending = delivery; starPreview = star != nil;
+                viewPreview = true; return
             }
-            if let star { star(delivery) } else { run(delivery, force: force) }
+            pending = delivery
+            if let star { star(delivery) } else { run(delivery) }
         } catch { notice = error.localizedDescription }
     }
-    func run(_ packet: Delivery, force: Bool = true, completion: ((EditOutcome) -> Void)? = nil) {
-        viewPreview = false; pending = nil; previewText = ""
-        let raw = assembled
-        guard !working else { return }
+    func validate(_ packet: Delivery, source: Source, raw: String) throws {
+        let prior = source == .draft ? nil : limits
+        let effective = PrivacyPolicy(
+            mode, project: library.book?.privacy, onlyDraft: link != nil, previous: prior?.retry.privacy)
+        let h = try prior?.history(allowedHistory) ?? allowedHistory
+        guard packet.privacy == effective, packet.speed == speed, packet.style == Style.current,
+            packet.guide.target == target, packet.projectID == library.selected,
+            input(source).utf8.elementsEqual(raw.utf8), packet.selectedTurns == TurnMask(h),
+            packet.cap == 1 || !UserDefaults.standard.bool(forKey: "v4.single")
+        else { throw Problem("发送范围或设置已变化，请重新预览") }
+        try library.validate(packet, project: library.book)
+        try packet.validateSettings(reviewing: false)
+    }
+    func cancelPreview() {
+        pending = nil; previewText = ""; pendingSource = .draft; pendingForce = false
+        starPreview = false; viewPreview = false
+    }
+    func run(_ packet: Delivery, force: Bool? = nil, completion: ((EditOutcome) -> Void)? = nil) {
+        guard !working, packet.confirmation == pending?.confirmation else { return }
+        let source = pendingSource, fresh = pendingForce || force == true
+        cancelPreview()
+        let raw = input(source)
         do {
-            guard packet.mode == policy.level, packet.privacy.isolated == policy.isolated,
-                packet.privacy.enhanced == policy.enhanced
-            else { throw Problem("隐私选项已变化，请重新预览") }
-            guard try packet.envelope.restore(packet.envelope.body).utf16.elementsEqual(TextPolicy.plain(raw).utf16) else {
+            try validate(packet, source: source, raw: raw)
+            guard
+                try packet.envelope.restore(packet.envelope.body).utf16.elementsEqual(
+                    TextPolicy.plain(raw).utf16)
+            else {
                 throw Problem("草稿已变化，请重新检查")
             }
             let key = try LocalCache.digest(packet, scope: scope.uuidString + "|" + raw)
-            if !force, let cached = cache.get(key) {
-                text = cached.text; base = raw; notice = "已复用刚才的结果　" + cached.warnings.joined(separator: "、");
+            if !fresh, let cached = try cache.checked(key, for: packet) {
+                page = 0
+                showResult(cached, raw: raw, source: source, packet: packet, cached: true)
+                completion?(cached)
+                direction = ""
                 return
             }
             Disclosure.remember(packet)
             let token = scope
-            if text.isEmpty { original = draft }
             working = true; started = Date(); partial = ""; notice = "正在优化…"; page = 0
             let wantStream = UserDefaults.standard.bool(forKey: "v4.stream")
             let update: PartialText = { [weak self] part in if self?.scope == token { self?.partial = part } }
-            job = Task {
+            job = Task { [self] in
                 var finished: EditOutcome?
                 defer {
                     if scope == token {
                         working = false; partial = ""; job = nil
-                        if let finished, !Task.isCancelled { completion?(finished) }
+                        if let finished, !Task.isCancelled {
+                            completion?(finished)
+                            direction = ""
+                        }
                     }
                 }
                 do {
                     let edit = try await Engine.edit(
                         raw, style: packet.style, history: packet.history, speed: packet.speed, record: true,
-                        service: packet.main, delivery: packet, partial: wantStream ? update : nil)
+                        service: packet.main, delivery: packet, partial: wantStream ? update : nil,
+                        beforeSend: { [weak self] in
+                            guard let self, self.scope == token else { throw CancellationError() }
+                            try self.validate(packet, source: source, raw: raw)
+                        })
                     guard !Task.isCancelled, scope == token else { return }
-                    if !text.isEmpty { log.insert(text, at: 0); log = Array(log.prefix(5)) }
-                    text = edit.text; base = raw; display = 0; direction = ""
-                    notice = ([edit.decision] + edit.warnings).joined(separator: " · ")
+                    try validate(packet, source: source, raw: raw)
+                    showResult(edit, raw: raw, source: source, packet: packet)
                     cache.item = LocalCache.Item(key: key, edit: edit, date: Date())
                     let days = UserDefaults.standard.integer(forKey: "v4.days")
                     if days > 0 && packet.mode == .standard && !packet.privacy.isolated {
                         library.save(raw, text, kind: "优化", days: days)
                     }
-                    if packet.mode == .standard && !packet.privacy.isolated && library.selected == nil { library.note(raw) }
+                    if packet.mode == .standard && !packet.privacy.isolated && library.selected == nil {
+                        library.note(raw)
+                    }
                     finished = edit
                 } catch {
                     if scope == token { notice = Task.isCancelled ? "已取消，草稿保留" : error.localizedDescription }
@@ -183,34 +474,6 @@ enum Disclosure {
     }
     static func allowed(_ p: Delivery) -> Bool { UserDefaults.standard.bool(forKey: signature(p)) }
     static func remember(_ p: Delivery) { UserDefaults.standard.set(true, forKey: signature(p)) }
-}
-struct PayloadSheet: View {
-    let text: String
-    let dismiss: () -> Void, accept: () -> Void
-    var returnAction: (() -> Void)? = nil
-    var localStar = false
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("核对发送内容").font(.title2.bold())
-            Text("下方是第一次请求的内容，不含认证信息。复核时会附加本次初稿。").foregroundStyle(.secondary)
-            if returnAction != nil {
-                Text("选「优化并返回」后，无风险提示的改写会临时复制 60 秒并切回聊天。核对选区后按 ⌘V。").font(.callout)
-            }
-            ScrollView {
-                Text(text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled).frame(
-                    maxWidth: .infinity, alignment: .leading)
-            }.padding(12).background(.background, in: RoundedRectangle(cornerRadius: 12))
-            HStack {
-                Button("返回", action: dismiss).keyboardShortcut(.cancelAction); Spacer();
-                if let returnAction {
-                    Button("仅优化", action: accept)
-                    Button("优化并返回", action: returnAction).buttonStyle(.borderedProminent)
-                } else {
-                    Button(localStar ? "确认优化并回填工作台" : "确认并优化", action: accept).buttonStyle(.borderedProminent)
-                }
-            }
-        }.padding(22).frame(width: 610, height: 480)
-    }
 }
 struct QuestionCard: View {
     let q: Question
@@ -243,15 +506,57 @@ struct StudioView: View {
     @ObservedObject var library: LibraryStore
     let owner: QingGai
     @AppStorage("v4.stream") var streaming = false
+    @AppStorage("review") var previewOnly = false
+    @AppStorage("v4.write") var writeMode = 0
     @State var newBook = ""; @State var note = ""; @State var terms = ""; @State var preference = ""
     @State var privacy = -1
     @State var confirmNew = false
     @State var purge = false
     @State var confirmSwitch = false
     @State var nextProject: UUID?
+    @State var confirmedOpen = false
+    @State var intent: PreviewIntent?
+    @FocusState var editingDraft: Bool
+    struct PreviewIntent {
+        let packetID: UUID
+        let returning, fill: Bool
+        let clipboard: Int?
+    }
+    private var mayFill: Bool {
+        !previewOnly && writeMode != 3 && m.link == nil
+    }
+    private var starTitle: String {
+        if owner.canOfferReturn { return "优化并复制返回" }
+        return mayFill ? "优化并填回工作台" : "仅优化"
+    }
+    private var draftEmpty: Bool { TextPolicy.plain(m.draft).isEmpty }
+    func selectAction(_ p: Delivery, returning: Bool, fill: Bool = false) {
+        guard m.viewPreview, m.pending?.confirmation == p.confirmation, intent == nil else { return }
+        intent = PreviewIntent(
+            packetID: p.confirmation, returning: returning, fill: fill,
+            clipboard: returning ? NSPasteboard.general.changeCount : nil)
+        m.viewPreview = false
+    }
+    func finishPreview() {
+        defer { intent = nil }
+        guard let intent else { if !m.viewPreview { m.cancelPreview() }; return }
+        guard !m.viewPreview, let p = m.pending, p.confirmation == intent.packetID else { return }
+        if intent.returning {
+            guard owner.canOfferReturn, m.returningFromDraft,
+                intent.clipboard == NSPasteboard.general.changeCount
+            else {
+                m.cancelPreview(); m.notice = "剪贴板或返回设置已变化，请重新预览。"; return
+            }
+            if m.starPreview { owner.runStar(p) } else { owner.optimizeAndReturn(p) }
+        } else if intent.fill && m.starPreview && m.link == nil && mayFill {
+            owner.runStar(p)
+        } else {
+            m.run(p)
+        }
+    }
     func switchTo(_ id: UUID?) {
         guard id != library.selected else { return }
-        if m.draft.isEmpty && m.text.isEmpty && m.answers.isEmpty && m.direction.isEmpty {
+        if !m.hasWork {
             m.changeProject(id)
         } else {
             nextProject = id; confirmSwitch = true
@@ -271,7 +576,7 @@ struct StudioView: View {
                                 endPoint: .bottomTrailing)
                         ).frame(width: 34, height: 34).background(.background, in: Circle())
                         Text("轻改").font(.title2.bold())
-                        Text("4.0").font(.caption).foregroundStyle(.secondary)
+                        Text(QingGai.version).font(.caption).foregroundStyle(.secondary)
                     }.padding(.bottom, 18)
                     ForEach(pages.indices, id: \.self) { i in
                         Button {
@@ -300,7 +605,7 @@ struct StudioView: View {
                         m.expanded.toggle(); m.page = 0
                     } label: {
                         Image(systemName: "sidebar.left")
-                    }.help("切换轻量窗口和工作台")
+                    }.help("切换轻量窗口和工作台").accessibilityLabel("切换侧边栏").disabled(m.working)
                     Text(pages[m.page]).font(.title2.bold()); Spacer()
                     if m.page < 2 {
                         Button(m.page == 1 ? "回到草稿" : "深度访谈") { m.page = m.page == 1 ? 0 : 1 }.disabled(
@@ -308,7 +613,7 @@ struct StudioView: View {
                     }
                     if m.page < 2 {
                         Button("新建") {
-                            if m.draft.isEmpty && m.text.isEmpty {
+                            if !m.hasWork {
                                 m.reset(tab: m.page)
                             } else {
                                 confirmNew = true
@@ -318,49 +623,48 @@ struct StudioView: View {
                         }
                     }
                 }
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        switch m.page {
-                        case 1: interview
-                        case 2: books
-                        case 3: history
-                        case 4: HealthView(owner: owner)
-                        case 5: LabView(store: owner.services)
-                        default: editor
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            switch m.page {
+                            case 1: interview
+                            case 2: books
+                            case 3: RecordBrowser(m: m, library: library)
+                            case 4: HealthView(owner: owner)
+                            case 5: LabView(store: owner.services)
+                            default: editor
+                            }
+                        }.padding(3).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: m.page) { _, page in
+                        if page < 2 { proxy.scrollTo("draft", anchor: .top) }
+                    }
+                    .onChange(of: m.resultID) { _, _ in
+                        if m.page == 0 {
+                            proxy.scrollTo(m.isFilled || !m.hasResult ? "draft" : "result", anchor: .top)
                         }
-                    }.padding(3).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .onChange(of: m.partial.isEmpty) { _, empty in
+                        if !empty && m.page == 0 { proxy.scrollTo("partial", anchor: .top) }
+                    }
+                    .onChange(of: m.quick) { _, items in
+                        if !items.isEmpty { proxy.scrollTo("clarify", anchor: .top) }
+                    }
+                    .onChange(of: m.starUndo?.after) { _, _ in proxy.scrollTo("draft", anchor: .top) }
+                    .onChange(of: m.scope, initial: true) { _, _ in
+                        if m.page == 0 && m.draft.isEmpty && !m.viewPreview && !m.working {
+                            editingDraft = true
+                        }
+                    }
                 }
                 if !m.integrationNotice.isEmpty {
                     Text(m.integrationNotice).font(.callout).foregroundStyle(.secondary)
                 }
-                if !m.notice.isEmpty {
+                if !m.notice.isEmpty && (m.page != 0 || m.notice != m.resultNote) {
                     Text(m.notice).foregroundStyle(.secondary).font(.callout).textSelection(.enabled)
                         .lineLimit(4)
                 }
-                if m.page < 2 {
-                    HStack {
-                        if m.working {
-                            ProgressView().controlSize(.small)
-                            Text(m.started, style: .timer).monospacedDigit()
-                            Button("取消") { m.job?.cancel() }
-                        } else {
-                            Button("预览发送内容") { m.prepare(preview: true) }
-                            Button {
-                                owner.configure()
-                            } label: {
-                                Image(systemName: "cpu")
-                            }.help("配置模型服务")
-                            if let fallback = try? Delivery.choose(owner.services.list, nil, "backup") {
-                                Button("用备用模型…") { m.prepare(force: true, preview: true, override: fallback) }
-                            }
-                            Spacer()
-                            Button(m.page == 1 ? "生成当前提示词" : m.quick.isEmpty ? "✦ 优化" : "继续优化") {
-                                m.prepare(skip: m.page == 1 || !m.quick.isEmpty)
-                            }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
-                                .disabled(TextPolicy.plain(m.draft).isEmpty)
-                        }
-                    }
-                }
+                if m.page < 2 { actions }
             }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(
                 Color(nsColor: .textBackgroundColor))
         }.frame(minWidth: 705, minHeight: 510).background(Color(nsColor: .windowBackgroundColor)).tint(
@@ -370,20 +674,23 @@ struct StudioView: View {
             Button("清空并切换", role: .destructive) { m.changeProject(nextProject) }
             Button("取消", role: .cancel) {}
         }
-        .sheet(isPresented: $m.viewPreview) {
-            PayloadSheet(
-                text: m.previewText,
-                dismiss: {
-                    m.viewPreview = false; m.pending = nil; m.previewText = ""
-                }, accept: {
-                    guard let p = m.pending else { return }
-                    if m.starPreview && m.link == nil { owner.runStar(p) } else { m.run(p) }
-                }, returnAction: owner.canOfferReturn ? {
-                    guard let p = m.pending else { return }
-                    if m.starPreview { owner.runStar(p) } else { owner.optimizeAndReturn(p) }
-                } : nil, localStar: m.starPreview && m.link == nil)
+        .sheet(isPresented: $m.viewPreview, onDismiss: finishPreview) {
+            if let p = m.pending {
+                let fill = m.starPreview && mayFill
+                PayloadSheet(
+                    text: m.previewText, overview: DeliveryOverview(p, selection: m.link != nil),
+                    dismiss: { m.viewPreview = false },
+                    accept: { selectAction(p, returning: false, fill: fill) },
+                    returnAction: owner.canOfferReturn && m.returningFromDraft
+                        ? { selectAction(p, returning: true) } : nil,
+                    localStar: fill,
+                    excludeHistory: p.history.count > 0
+                        ? {
+                            m.references = .empty("已排除"); m.viewPreview = false
+                            m.notice = "已排除上文，请重新预览。"
+                        } : nil)
+            }
         }
-        .onChange(of: m.viewPreview) { _, open in if !open { m.pending = nil; m.previewText = "" } }
         .onChange(of: library.selected, initial: true) { _, _ in loadProject() }
     }
     func loadProject() {
@@ -391,137 +698,190 @@ struct StudioView: View {
         privacy = library.book?.privacy ?? -1
     }
     func answer(_ q: Question) -> Binding<String> {
-        Binding(get: { m.answers[q.title] ?? "" }, set: { m.answers[q.title] = $0 })
+        Binding(get: { m.answers[q.title] ?? "" }, set: { m.answer(q.title, $0) })
     }
-    var input: some View {
-        VStack(alignment: .leading) {
-            HStack {
-                Text("你的想法").font(.headline)
-                Text("\(m.draft.count) 字").foregroundStyle(.secondary)
+    var actions: some View {
+        HStack(spacing: 9) {
+            if m.working {
+                ProgressView().controlSize(.small)
+                Text("正在优化").foregroundStyle(.secondary)
+                Text(m.started, style: .timer).monospacedDigit()
                 Spacer()
-                if m.starUndo != nil {
-                    Button("撤销回填") { m.undoStar() }
+                Button("取消") { m.job?.cancel() }.keyboardShortcut(.cancelAction)
+            } else {
+                Button("预览发送内容") { m.prepare(preview: true) }.disabled(draftEmpty)
+                Menu {
+                    Button("配置模型服务…") { owner.configure() }
+                    if let fallback = try? Delivery.choose(owner.services.list, nil, "backup") {
+                        Button("用备用模型…") { m.prepare(force: true, preview: true, override: fallback) }
+                            .disabled(draftEmpty)
+                    }
+                } label: {
+                    Label("模型", systemImage: "cpu")
+                }
+                .fixedSize().help("配置服务或改用备用模型")
+                Spacer(minLength: 5)
+                Text("⌘↩").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+                Button(m.page == 1 ? "生成当前提示词" : m.quick.isEmpty ? "优化草稿" : "继续优化") {
+                    m.prepare(skip: m.page == 1 || !m.quick.isEmpty)
+                }.keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)
+                    .disabled(draftEmpty).help("生成结果并保留草稿（⌘↩）")
+            }
+        }
+    }
+
+    var input: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("草稿").font(.headline)
+                Text("\(m.draft.count) 字").font(.callout).foregroundStyle(.secondary)
+                if m.draft.isEmpty && m.link == nil && m.answers.isEmpty && m.direction.isEmpty {
+                    Button("粘贴") {
+                        m.importDraft(NSPasteboard.general.string(forType: .string))
+                        editingDraft = true
+                    }.help("只在点击时读取剪贴板文字")
+                }
+                Spacer()
+                if let undo = m.starUndo {
+                    TimelineView(.explicit([Date.distantPast, undo.created.addingTimeInterval(600)])) {
+                        tick in
+                        if undo.matches(m.scope, draft: m.draft, now: max(Date(), tick.date)) {
+                            Button("撤销回填") { m.undoStar() }.disabled(!m.canUndoDraft)
+                                .help("10 分钟内，草稿和补充要求未改变时可撤销")
+                        }
+                    }
                 }
                 if m.page == 0 {
-                    Text(m.link != nil && owner.canOfferReturn ? "一键优化并返回" : "一键优化")
-                        .font(.callout).foregroundStyle(.secondary)
-                    EditorStar(working: m.working) { owner.editorStar() }.frame(width: 52, height: 48)
+                    let help = mayFill ? "无风险提示且工作台在前台时，填回工作台草稿，可撤销。" : starTitle
+                    HStack(spacing: 0) {
+                        Button(starTitle) { owner.editorStar() }
+                            .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(.indigo)
+                            .help(help).disabled(draftEmpty)
+                        EditorStar(working: m.working, title: help) { owner.editorStar() }
+                            .frame(width: 48, height: 42)
+                    }
                 }
             }
-            TextEditor(text: $m.draft).disabled(m.working).font(.system(size: 14)).scrollContentBackground(.hidden)
+            TextEditor(text: $m.draft).focused($editingDraft).font(.system(size: 14))
+                .accessibilityLabel("草稿").scrollContentBackground(.hidden)
                 .overlay(alignment: .topLeading) {
                     if m.draft.isEmpty {
-                        Text("写下一个问题，或粘贴需要改进的草稿…").foregroundStyle(.tertiary).padding(.leading, 6)
+                        Text("输入问题，或按 ⌘V 粘贴草稿…").foregroundStyle(.secondary).padding(.leading, 6)
                             .allowsHitTesting(false)
                     }
-                }.frame(minHeight: 72, idealHeight: 86, maxHeight: 110).padding(10).background(
-                    Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12)
-                )
-                .onChange(of: m.draft) { _, _ in
-                    if m.starUndo?.matches(m.scope, draft: m.draft) == false { m.starUndo = nil }
-                    m.step = 0; m.answers = [:]; m.quick = []
-                    if m.text.isEmpty { m.original = m.draft }
-                }
-            HStack {
+                }.frame(height: m.page == 0 && !m.hasResult && m.quick.isEmpty ? 150 : 82)
+                .padding(10).background(Color.primary.opacity(0.043), in: RoundedRectangle(cornerRadius: 12))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12).stroke(
+                        editingDraft ? Color.indigo.opacity(0.54) : Color.primary.opacity(0.07)))
+            HStack(spacing: 14) {
                 Picker("模式", selection: $m.speed) {
                     ForEach([Speed.quick, .smart, .deep], id: \.rawValue) { Text($0.title).tag($0) }
-                }.labelsHidden()
+                }.help("极速最多 1 次，智能和深度最多 2 次。单次请求设置优先。")
                 Picker("目标", selection: $m.target) {
                     ForEach(["通用", "ChatGPT", "Codex"], id: \.self) { Text($0) }
-                }.labelsHidden()
+                }.help("只调整提示词的使用环境。接收模型见发送预览。")
                 Picker("隐私", selection: $m.mode) {
                     ForEach(PrivacyLevel.allCases, id: \.rawValue) { Text($0.name).tag($0) }
-                }.labelsHidden()
-            }.disabled(m.working)
+                }.help("仍遵循全局和项目中更严格的限制。")
+            }
             HStack {
                 Picker("项目", selection: Binding<UUID?>(get: { library.selected }, set: { switchTo($0) })) {
                     Text("无项目").tag(UUID?.none)
                     ForEach(library.data.books) { Text($0.title).tag(Optional($0.id)) }
-                }.frame(maxWidth: 225)
-                Spacer(); Toggle("流式预览", isOn: $streaming).toggleStyle(.switch).controlSize(.small)
+                }.frame(width: 168, alignment: .leading)
+                Spacer()
+                Toggle("流式预览", isOn: $streaming).toggleStyle(.switch).controlSize(.small)
+                    .help("生成过程中显示临时文字，完成后再核对。")
             }
             if m.link != nil { Text("选区优化 · 不带聊天上文、偏好或项目资料").font(.caption).foregroundStyle(.secondary) }
             if m.policy.level != m.mode { Text("本次遵循更严格的设置 · " + m.policy.level.name).font(.caption) }
-            if m.policy.isolated && m.references.count > 0 {
+            if m.references.count > 0 && !m.policy.isolated && m.allowedHistory.count == 0 {
+                Text("上文设置已变化 · 本次不附带原有上文").font(.caption)
+            } else if m.policy.isolated && m.references.count > 0 {
                 Text("完全隔离 · 不发送已筛选的上文").font(.caption)
             } else if m.references.count > 0 {
                 HStack {
-                    Text("附带已筛选上文 \(m.references.count) 轮"); Button("排除") { m.references = .empty("已排除") }
+                    Text("附带已筛选上文 \(m.references.count) 轮")
+                    Button("排除") { m.references = .empty("已排除") }
                 }
             }
-        }.disabled(m.working)
+            if m.page == 0 && m.quick.isEmpty && !m.answers.isEmpty {
+                let qs = m.confirmedQuestions
+                if !qs.isEmpty {
+                    DisclosureGroup("随草稿发送的补充要求 · \(qs.count) 项", isExpanded: $confirmedOpen) {
+                        ForEach(qs) { q in
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(q.title).font(.callout).foregroundStyle(.secondary)
+                                Text(verbatim: m.answers[q.title] ?? "").textSelection(.enabled).lineLimit(3)
+                                Spacer()
+                                Button("编辑") {
+                                    m.step = m.questions.firstIndex(of: q) ?? 0
+                                    m.page = 1
+                                }
+                                Button("移除") { m.answer(q.title, "") }
+                            }.padding(.vertical, 3)
+                        }
+                    }.padding(10).background(
+                        Color.indigo.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        }.disabled(m.working).id("draft")
     }
     @ViewBuilder var editor: some View {
         input
         if let link = m.link {
             HStack {
-                Text("核对窗口和选区，60 秒内按 ⌘V。").font(.callout).foregroundStyle(.secondary)
+                Text("返回后核对选区，60 秒内手动按 ⌘V。").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("复制草稿并返回") { owner.copyAndReturn(m.draft) }
-                    .disabled(m.working || m.draft == link.source || m.draft.isEmpty)
+                    .disabled(m.working || m.draft == link.source || draftEmpty)
                 if !m.text.isEmpty {
                     Button("复制改写并返回") { owner.copyAndReturn(m.text) }
-                        .disabled(m.working || m.text == link.source)
+                        .disabled(m.working || m.text == link.source || !m.resultIsCurrent)
                 }
             }
         }
         if !m.partial.isEmpty {
-            Text("生成中 · 尚未校验").font(.caption); Text(m.partial).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("生成中 · 尚未校验").font(.caption)
+                Text(verbatim: m.partial).foregroundStyle(.secondary)
+            }.id("partial")
         }
-        ForEach(m.quick) { q in QuestionCard(q: q, answer: answer(q)).disabled(m.working) }
         if !m.quick.isEmpty {
-            Button("跳过澄清") {
-                m.answers = [:]; m.prepare(skip: true)
-            }.disabled(m.working)
-        }
-        if !m.text.isEmpty {
-            Divider()
             HStack {
-                Text("推荐版本").font(.headline); Spacer()
-                Picker("视图", selection: $m.display) {
-                    Text("阅读").tag(0); Text("差异").tag(1); Text("改动摘要").tag(2)
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 230)
-                Button("复制") {
-                    NSPasteboard.general.clearContents();
-                    NSPasteboard.general.setString(m.text, forType: .string); m.notice = "已复制到剪贴板"
-                }
-            }
-            if m.display == 0 {
-                TextEditor(text: $m.text).disabled(m.working).font(.system(size: 14)).scrollContentBackground(
-                    .hidden
-                ).frame(height: 114).padding(10).background(
-                    Color.indigo.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
-            } else {
-                ReviewBody(before: m.base, after: $m.text, summary: m.display == 2)
-            }
-            HStack {
-                ForEach(["更简洁", "更深入", "更自然", "更专业"], id: \.self) { s in Button(s) { m.direction = s } }
-                if !m.log.isEmpty {
-                    Menu("先前版本") {
-                        ForEach(m.log.indices, id: \.self) { i in
-                            Button(String(m.log[i].prefix(28))) { m.text = m.log[i] }
-                        }
-                    }
-                }
-            }.disabled(m.working)
-            TextField("具体怎样调整？", text: $m.direction).disabled(m.working).textFieldStyle(.roundedBorder)
-            HStack {
-                Button("用当前版本调整") { m.revise(original: false) }
-                Button("用原稿重试") { m.revise(original: true) }
+                Text("补充要求").font(.headline)
+                Text("留空的项目不会加入草稿").foregroundStyle(.secondary).font(.callout)
                 Spacer()
-                Button("保存版本") {
-                    library.save(m.base, m.text, kind: "手动保存"); m.notice = library.status
-                }
-            }.disabled(m.working)
+                Button("跳过澄清") {
+                    for q in m.quick { m.answer(q.title, "") }
+                    m.prepare(skip: true)
+                }.disabled(m.working)
+            }.id("clarify")
+            ForEach(m.quick) { q in QuestionCard(q: q, answer: answer(q)).disabled(m.working) }
+        }
+        if m.hasResult {
+            Divider()
+            StudioResult(m: m, library: library).id("result")
+        } else if m.quick.isEmpty && !m.working && m.link == nil {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "square.on.square").foregroundStyle(.indigo)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("「优化草稿」会保留原稿，方便对照。")
+                    Text(mayFill ? "想直接替换草稿，点右上角的星光。回填后可撤销。" : "当前设置保留原稿，生成后可手动复制。")
+                        .foregroundStyle(.secondary)
+                }.font(.callout)
+            }.padding(.top, 7)
         }
         if !library.suggestion.isEmpty {
             HStack {
-                Text("记住「" + library.suggestion + "」？");
+                Text("记住「" + library.suggestion + "」？")
                 Button("记住") {
                     if library.modify({ $0.preferences.append(library.suggestion) }) {
                         library.suggestion = ""
                     }
-                }; Button("忽略") { library.suggestion = "" }
+                }
+                Button("忽略") { library.suggestion = "" }
             }
         }
     }
@@ -530,25 +890,25 @@ struct StudioView: View {
         let qs = m.questions
         let idx = min(m.step, qs.count - 1)
         Text(
-            "第 \(idx+1) / \(qs.count) 项   ·   已确认 \(qs.filter{!(m.answers[$0.title] ?? "").isEmpty}.count) 项"
+            "第 \(idx+1) / \(qs.count) 项   ·   已确认 \(m.confirmedQuestions.count) 项"
         ).font(.callout).foregroundStyle(.secondary)
         ProgressView(value: Double(idx + 1) / Double(qs.count)).tint(.indigo)
         QuestionCard(q: qs[idx], answer: answer(qs[idx]))
         HStack {
             Button("上一步") { m.step = max(0, idx - 1) }.disabled(idx == 0)
             Button("跳过") {
-                m.answers[qs[idx].title] = nil; m.step = min(idx + 1, qs.count - 1)
+                m.answer(qs[idx].title, ""); m.step = min(idx + 1, qs.count - 1)
             }
             Button("保存访谈") {
                 library.save(m.draft, m.assembled, kind: "访谈"); m.notice = library.status
-            }
+            }.disabled(draftEmpty)
             Spacer()
             Button(idx + 1 == qs.count ? "整理需求" : "下一步") {
                 if idx + 1 == qs.count { m.prepare(skip: true) } else { m.step = idx + 1 }
             }
         }
         ForEach(qs.indices, id: \.self) { i in
-            if let value = m.answers[qs[i].title], !value.isEmpty {
+            if let value = m.answers[qs[i].title], !TextPolicy.plain(value).isEmpty {
                 Button(qs[i].title + "　" + value) { m.step = i }.buttonStyle(.link)
             }
         }
@@ -613,82 +973,5 @@ struct StudioView: View {
         Button("关闭并清除本次绑定") {
             m.reset(tab: 2); library.close(); note = ""; terms = ""; preference = ""
         }
-    }
-    @ViewBuilder var history: some View {
-        Text(library.book?.title ?? "未归入项目").font(.headline)
-        if library.items.isEmpty { Text("没有本机记录。默认只保存你手动选择的内容。").foregroundStyle(.secondary) }
-        ForEach(library.items) { item in
-            HStack {
-                Text(item.kind + " · " + item.when.formatted()); Spacer()
-                Button("打开") { m.openRecord(item) }
-                Button("删除") {
-                    library.modify { d in
-                        d.history.removeAll { $0.id == item.id };
-                        for i in d.books.indices { d.books[i].saves.removeAll { $0.id == item.id } }
-                    }
-                }
-            }
-            Text(item.text).lineLimit(3); Divider()
-        }
-        Text(library.status)
-    }
-}
-struct ReviewBody: View {
-    let before: String
-    @Binding var after: String
-    let summary: Bool
-    var body: some View {
-        let changes = Changes.mark(before, after)
-        if summary {
-            Text("删除 \(changes.0.count) 字　·　新增 \(changes.1.count) 字").font(.headline)
-            let removed = before.components(separatedBy: "\n").filter { !$0.isEmpty && !after.contains($0) }
-            let facts = Set(Audit.facts(before)), new = Set(Audit.facts(after))
-            if !facts.subtracting(new).isEmpty {
-                Text("请检查原有条件　" + facts.subtracting(new).sorted().joined(separator: "、")).foregroundStyle(
-                    .orange)
-            }
-            if !new.subtracting(facts).isEmpty {
-                Text("请确认新增条件　" + new.subtracting(facts).sorted().joined(separator: "、")).foregroundStyle(
-                    .orange)
-            }
-            if !removed.isEmpty {
-                DisclosureGroup("改写或删除的原段落（" + String(removed.count) + "）") {
-                    Text(removed.joined(separator: "\n")).textSelection(.enabled)
-                }
-            }
-            let parts = after.components(separatedBy: "\n")
-            ForEach(parts.indices, id: \.self) { i in
-                if !parts[i].isEmpty && !before.contains(parts[i]) {
-                    HStack {
-                        Text("+ " + parts[i]).textSelection(.enabled); Spacer()
-                        if parts.count > 1 && !TextPolicy.plain(parts[i]).isEmpty
-                            && after.hasPrefix(before + "\n")
-                            && i >= before.components(separatedBy: "\n").count
-                        {
-                            Button("移除此段") {
-                                var kept = parts; kept.remove(at: i); after = kept.joined(separator: "\n")
-                            }
-                        }
-                    }
-                }
-            }
-            Text("单独追加的段落可以移除。交叉改写请在阅读页直接编辑。").font(.caption).foregroundStyle(.secondary)
-        } else {
-            if before.count + after.count > 240 {
-                HStack(alignment: .top, spacing: 16) { columns(changes) }.textSelection(.enabled)
-            } else {
-                VStack(alignment: .leading, spacing: 10) { columns(changes) }.textSelection(.enabled)
-            }
-        }
-    }
-    @ViewBuilder func columns(_ diff: (IndexSet, IndexSet)) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("原稿").font(.caption.bold()).foregroundStyle(.secondary)
-            Text(AttributedString(Changes.render(before, diff.0, true)))
-        }.frame(maxWidth: .infinity, alignment: .leading)
-        VStack(alignment: .leading, spacing: 5) {
-            Text("改写").font(.caption.bold()).foregroundStyle(.secondary)
-            Text(AttributedString(Changes.render(after, diff.1, false)))
-        }.frame(maxWidth: .infinity, alignment: .leading)
     }
 }

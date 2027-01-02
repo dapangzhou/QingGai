@@ -16,7 +16,13 @@ import SwiftUI
         while Timing.now - start < 1800 {
             autoreleasepool {
                 owner.studio.reset("规划两天的杭州行程，尽量不赶路", result: "请按片区安排杭州两天行程，留出休息时间。")
-                owner.studio.page = [0, 1, 0, 1][cycles % 4]
+                let page = cycles % 5
+                if page == 4 {
+                    let row = SavedText(text: owner.studio.text, draft: owner.studio.draft, kind: "手动保存")
+                    owner.studio.library.loadFixture(.init(history: [row]))
+                }
+                owner.studio.page = [0, 1, 0, 0, 3][page]
+                owner.studio.display = [0, 0, 1, 2, 0][page]
                 w.contentView = NSHostingView(rootView: StudioView(owner))
                 w.contentView?.layoutSubtreeIfNeeded(); wait(0.15)
                 w.contentView = NSHostingView(

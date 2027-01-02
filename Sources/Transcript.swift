@@ -165,6 +165,26 @@ enum Transcript {
         return ElementInfo(
             role: role, classes: v[1] as? [String] ?? [], children: v[2] as? [AXUIElement] ?? [])
     }
+    static func readLimit(_ draft: String, _ options: HistoryOptions) -> Int {
+        options.scope == .related && Guidance.needsReference(draft) ? 60 : options.scope.limit
+    }
+    static func select(
+        _ turns: [Turn], draft: String, options: HistoryOptions, speed: Speed = .smart, style: Style = .smart
+    ) -> History {
+        let limit = Plan.build(draft, style: style, speed: speed).limit
+        var sample = ContextRules.prepare(turns, draft: draft, scope: options.scope, budget: limit)
+        let wide =
+            turns.count > Scope.related.limit && sample.count == 0
+            && readLimit(draft, options) > Scope.related.limit
+        if wide {
+            sample = ContextRules.prepare(turns, draft: draft, scope: .related, budget: limit, expanded: true)
+        }
+        if limit == 5000 && Plan.build(draft, style: style, speed: speed, history: sample).complex {
+            sample = ContextRules.prepare(
+                turns, draft: draft, scope: options.scope, budget: 12000, expanded: wide)
+        }
+        return sample
+    }
     static func collect(
         _ composer: Composer, draft: String, options: HistoryOptions, skip: Bool, speed: Speed = .smart,
         style: Style = .smart
@@ -173,10 +193,9 @@ enum Transcript {
         try Task.checkCancellation()
         guard let parent = container(composer.field) else { return .empty("未定位当前会话 · 仅当前草稿") }
         let root = AX.attr(parent, "AXChildren") as? [AXUIElement] ?? []
-        let broader = options.scope == .related && Guidance.needsReference(draft)
         let deadline = ProcessInfo.processInfo.systemUptime + 2.6
         var reader = TranscriptReader<AXUIElement>(
-            limit: broader ? 60 : options.scope.limit,
+            limit: readLimit(draft, options),
             describe: { e in describe(e, except: composer.field) },
             text: { e in AX.attr(e, "AXValue") as? String },
             mayContinue: { !Task.isCancelled && ProcessInfo.processInfo.systemUptime < deadline })
@@ -186,16 +205,7 @@ enum Transcript {
             throw Problem("会话已变化，未提交草稿")
         }
         if turns.isEmpty && reader.stopped { return .empty("读取超时 · 仅当前草稿") }
-        let limit = Plan.build(draft, style: style, speed: speed).limit
-        var sample = ContextRules.prepare(turns, draft: draft, scope: options.scope, budget: limit)
-        let wide = broader && sample.count == 0 && turns.count > 20
-        if wide {
-            sample = ContextRules.prepare(turns, draft: draft, scope: .related, budget: limit, expanded: true)
-        }
-        if limit == 5000 && Plan.build(draft, style: style, speed: speed, history: sample).complex {
-            sample = ContextRules.prepare(
-                turns, draft: draft, scope: options.scope, budget: 12000, expanded: wide)
-        }
+        let sample = select(turns, draft: draft, options: options, speed: speed, style: style)
         return reader.stopped ? History(turns: sample.turns, label: "部分上文 · " + sample.label) : sample
     }
 }

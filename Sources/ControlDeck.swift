@@ -198,8 +198,8 @@ struct DeckStatus: Equatable {
         }
         if app.running != nil || app.writing {
             next.phase = app.stage; next.elapsed = max(0, Int(Timing.now - app.started))
-        } else if app.lastEvent == "request-error", app.retryField?.identical(to: c) == true,
-            app.retryValue == current, app.noteUntil > Date()
+        } else if !browsing, app.retryWindowOpen(), app.retryPlan != nil,
+            app.retryField?.identical(to: c) == true, app.retryValue == current
         {
             next.failure = app.note
         }
@@ -244,7 +244,9 @@ struct DeckStatus: Equatable {
     }
     func active() -> (Composer, String)? {
         guard let c = Composer.active(), target?.matches(c) == true, let raw = c.value else {
-            close(animated: false); return nil
+            close(animated: false)
+            owner?.recoveryNotice("输入框已变化，请点回原输入框")
+            return nil
         }
         if raw != draft { sync(c, browsing: false) }
         guard open else { return nil }
@@ -283,10 +285,14 @@ struct DeckStatus: Equatable {
         hint = stale ? "默认已更新，请重新预览上文" : "已保存为默认设置"; show(.main)
     }
     func focus() {
-        guard let app = owner, let current = app.passive.visible(), target?.matches(current) == true else {
-            close(); return
+        guard let app = owner else { return }
+        guard let current = app.passive.visible(), target?.matches(current) == true else {
+            close(); app.recoveryNotice("未找到原输入框，请点击聊天输入框"); return
         }
-        _ = AXUIElementSetAttributeValue(current.field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        if AXUIElementSetAttributeValue(current.field, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
+            hint = "无法自动定位，请点击聊天输入框"
+            relayout()
+        }
         app.tick()
     }
     func execute() {
@@ -307,12 +313,24 @@ struct DeckStatus: Equatable {
             close(); app.retryFailure()
         } else if status.undo || status.pending {
             close(); app.trigger(retry: true)
+        } else {
+            hint = "原稿已失效，请核对当前草稿后重新优化"; relayout()
         }
     }
     func compare() {
-        guard status.pending || status.available, active() != nil else { return }; close(); owner?.compare()
+        guard status.pending || status.available else {
+            hint = "暂无可对比的版本，请先优化草稿"; relayout(); return
+        }
+        guard active() != nil else { return }
+        close(); owner?.compare()
     }
-    func undo() { guard status.undo, active() != nil else { return }; close(); owner?.undo() }
+    func undo() {
+        guard status.undo else {
+            hint = "暂无可还原的版本，请核对当前草稿"; relayout(); return
+        }
+        guard active() != nil else { return }
+        close(); owner?.undo()
+    }
     func lock() { owner?.togglePositionLock() }
     func reset() { owner?.resetPosition() }
     func studio() {

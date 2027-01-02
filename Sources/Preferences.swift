@@ -76,7 +76,8 @@ private struct LocalEditor: View {
                         in: RoundedRectangle(cornerRadius: 11))
                     VStack(alignment: .leading) {
                         Text("轻改").font(.title3.bold())
-                        Text(QingGai.candidate ? "4.0 候选" : "版本 4.0.3").foregroundStyle(.secondary).font(
+                        Text(QingGai.version + (QingGai.candidate ? " 候选" : "")).foregroundStyle(.secondary)
+                            .font(
                             .caption)
                     }
                 }.padding(10).padding(.bottom, 12)
@@ -138,7 +139,7 @@ private struct LocalEditor: View {
                     ForEach(Style.allCases, id: \.rawValue) { s in Text(s.name).tag(s.rawValue) }
                 }
                 Toggle("总是先对比，确认后再回填", isOn: $review)
-                hint("数字、单位或重要条件可能变化时，轻改始终会等待确认。")
+                hint("检测到重要条件可能变化时会保留原稿或等你核对。检查可能遗漏，发送前请再看一遍。")
             }
             if owner.standalone {
                 Section("独立试用") {
@@ -187,9 +188,9 @@ private struct LocalEditor: View {
                 }.disabled(off)
             }
             Section("选择依据") {
-                hint("智能筛选优先检查最近 20 轮，必要时扩大到已加载的 60 轮，优先参考同一编号、最新更正和相关话题。最多引用 5 轮。固定轮数会取最近的可用片段。")
+                hint("智能引用先筛最近 20 轮。部分指代追问可在本机读取已加载的最多 60 轮，近 20 轮没有匹配才扩大筛选。实际最多引用 5 轮。")
                 hint("极速最多 1,900 字，普通问题最多 5,000 字，复杂问题和深度模式最多 12,000 字。看不到可靠上文时仅改草稿。")
-                hint("按住 Option 点星光可在本机预览，按住 Shift 点星光可跳过上文。")
+                hint("Option 点星光仅在本机预览。面板「仅草稿」跳过上文，仍可能附带偏好和项目说明。Shift 点星光排除这三项。")
             }
         case 3:
             Section {
@@ -210,8 +211,8 @@ private struct LocalEditor: View {
             Section("数据保护") {
                 hint("自动拦截常见凭据并遮盖上文中能识别的手机、邮箱等。当前草稿可在优化与隐私里开启脱敏。请先去除机密，识别可能遗漏。")
                 hint("最多 5 次成功回填保存在内存中，每条保留 10 分钟。更换输入框或退出时清空。可直接写入时优先直接写入。剪贴板兼容模式会临时使用系统剪贴板。")
-                Button("清空本次改写记录") {
-                    owner.clearEdits(); owner.info("本次改写记录已清空")
+                Button("清空聊天回填记录") {
+                    owner.clearEdits(); owner.info("已清空聊天回填记录。工作台版本和缓存可在「优化与隐私」中清除。")
                 }
             }
         case 5:
@@ -263,7 +264,8 @@ private struct LocalEditor: View {
         default:
             Section { CheckVersion() }
             Section {
-                Label("轻改 4.0.3", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(.indigo)
+                Label("轻改 \(QingGai.version)", systemImage: "sparkles").font(.title2.bold()).foregroundStyle(
+                    .indigo)
                 Text("在当前聊天里写清楚你真正想问的问题。")
                 hint("轻改只更新草稿，发送由你决定。它是独立的 Mac 菜单栏工具。")
             }

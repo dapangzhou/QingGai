@@ -79,6 +79,10 @@ enum SafeFile {
 
 @MainActor final class LibraryStore: ObservableObject {
     @Published private(set) var data = LocalLibrary()
+    #if QINGGAI_TEST || QINGGAI_LOOPBACK
+        // Tests use in-memory fixtures and never unlock or write a user's library.
+        func loadFixture(_ value: LocalLibrary) { data = value }
+    #endif
     @Published var selected: UUID?
     @Published var status = ""
     @Published var suggestion = ""
@@ -145,6 +149,12 @@ enum SafeFile {
         if let book, !book.note.isEmpty { lines.append("项目要求（如有冲突按本次草稿）" + book.note) }
         return lines.joined(separator: "\n")
     }
+    func validate(_ packet: Delivery, project: Notebook?) throws {
+        guard packet.projectID == project?.id, packet.projectPrivacy == project?.privacy,
+            packet.blocked == (project?.terms.components(separatedBy: .newlines).filter { !$0.isEmpty } ?? [])
+        else { throw Problem("项目或保护规则已变化，请重新预览") }
+        if packet.guide.preferences { try packet.validateSupplement(details(project, packet.mode)) }
+    }
     func close() {
         selected = nil; bindings.removeAll(); observed.removeAll(); suggestion = ""; loaded = false;
         data = LocalLibrary(); status = "已关闭资料库"
@@ -154,12 +164,25 @@ struct LocalCache {
     struct Item { let key: Data, edit: EditOutcome, date: Date }
     var item: Item?
     mutating func get(_ key: Data, at: Date = Date()) -> EditOutcome? {
-        guard let item, at.timeIntervalSince(item.date) < 600 else { self.item = nil; return nil }
+        guard let item, (0..<600).contains(at.timeIntervalSince(item.date)) else {
+            self.item = nil; return nil
+        }
         return item.key == key ? item.edit : nil
+    }
+    mutating func checked(_ key: Data, for plan: Delivery) throws -> EditOutcome? {
+        guard let edit = get(key) else { return nil }
+        guard !Privacy.restricted(edit.text), !Privacy.restricted(edit.text, terms: plan.blocked),
+            !Privacy.secret(edit.text)
+        else {
+            item = nil
+            throw Problem("暂存结果命中当前保护规则，已清除，请核对后再试")
+        }
+        return edit
     }
     static func digest(_ plan: Delivery, scope: String) throws -> Data {
         var data = Data(scope.utf8)
         data.append(try JSONEncoder().encode([plan.main.id, plan.review.id]))
+        if let project = plan.projectID { data.append(Data(project.uuidString.utf8)) }
         data.append(Data(plan.summary.utf8))
         let q = try plan.request(UUID(), key: "")
         let obj = try JSONSerialization.jsonObject(with: q.httpBody ?? Data())

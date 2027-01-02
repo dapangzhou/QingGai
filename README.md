@@ -2,17 +2,27 @@
 
 在 Mac 版 ChatGPT 或 Codex 的聊天输入框里，点一下星光，改好草稿再发送。轻改会尝试保留你的原意、语气和限制条件。已经说清楚的内容可以原样保留。
 
-**[下载轻改 4.0.3 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v4.0.3/QingGai-4.0.3-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.3)
+**[下载轻改 4.0.4 安装包（Apple 芯片版 DMG）](https://github.com/dapangzhou/QingGai/releases/download/v4.0.4/QingGai-4.0.4-arm64.dmg)** · [安装步骤和校验值](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.4)
 
 Apple 芯片 Mac，构建目标 macOS 14 及以上。打开 DMG，将轻改拖入「应用程序」，推出磁盘映像后启动。无需编译。该安装包使用临时签名，未经 Apple 公证，首次打开可能被系统拦截。请先核对来源，参阅 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
 
-[English](docs/english.md) · [完整使用说明](使用说明.md) · [语义评估](docs/evaluation.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
+[English](docs/english.md) · [完整使用说明](使用说明.md) · [3.6 改写评估](docs/evaluation.md) · [4.0 改写与实际回答](docs/v4/真实对照.md) · [参与开发](CONTRIBUTING.md) · [MIT](LICENSE)
 
 <p align="center">
-  <img src="docs/images/toolbar.png" width="620" alt="鼠标悬停在紫色星光上，展开仅草稿、上文和优化工具栏">
+  <img src="docs/v4/星光胶囊.png" width="620" alt="星光胶囊的默认工具栏，含优化、访谈和上文">
 </p>
 
-## 4.0.3 有什么新变化
+## 4.0.4 Build 27 有什么新变化
+
+从菜单栏打开工作台。输入问题后，按 ⌘↩ 保留草稿并查看结果。想直接填回工作台，可以点右上角的星光。聊天选区返回仍需核对选区，60 秒内手动按 ⌘V。
+
+发送前可查看正文、接收模型和附带的上文或资料。在「改动摘要」逐处还原，在「本机记录」按原稿、结果和类别查找。更改草稿或已确认要求后，旧结果会单独标明。[Build 27 测试记录](docs/v4/Build27.md)列出了离线重放、性能和验证范围。重要内容仍请人工核对。
+
+### 重试和原意核对
+
+4.0.4 保留重试时的范围限制，在确认和复核前重新核对发送内容与接收方。同一稿件重试保留已确认的补充要求。工作台成功撤销回填后，用原稿重试采用最新回答。切回先前版本时可查看对应原稿和核对提醒。轻改还会检查未定身份、部分计价口径和留空字段。详见 [Build 25 的范围检查](docs/v4/Build25.md)和 [Build 26 的五组匿名对照](docs/v4/Build26.md)。
+
+## 4.0.3 的改进
 
 - **长回复处理更快。** 本机模拟 4,000 个分片、共 8,000 个汉字，接收和解码耗时中位数从 482 毫秒降至 39 毫秒。实际等待时间还取决于网络和模型。
 - **预览后再检查。** 修复姓名与邮箱或手机号写在同一栏时可能漏掉姓名的问题。预览后如果开启脱敏或限制请求次数，发送时会重新核对。
@@ -108,7 +118,8 @@ bash build.sh "$HOME/Applications/轻改.app" && open "$HOME/Applications/轻改
 
 ## 隐私边界
 
-- 默认在追问时从当前已加载的最近 20 轮中筛选至多 5 轮。手动选取、只用草稿或关闭上文均可。复核还会发送第一版改写。
+- 智能引用默认仅在追问时使用。通常在本机读取最近 20 轮。部分指代追问可读取已加载的最多 60 轮，先筛近 20 轮，未匹配才扩大筛选。实际最多引用 5 轮。指定轮数可选 1、3、5、10 轮。复核还会发送第一版改写。
+- 右键面板「仅草稿」仅关闭聊天上文，标准模式仍可附带已启用的偏好和已匹配的项目说明。Shift 单击、工具栏「仅草稿」或「隔离」排除这三项。隔离仍可使用云端。
 - 本机检查会尝试拦截凭据和自定义敏感词，可能漏检。草稿里的普通联系方式不会自动打码。请在优化前主动移除机密信息。
 - 回填会临时使用系统剪贴板并尝试恢复。剪贴板管理软件可能保留记录。发送到服务商的请求即使取消也可能计入用量。
 
@@ -122,4 +133,4 @@ bash test.sh core    # 意图、限制、上下文、固定样本回放
 bash test.sh         # 全部离线检查，含界面和独立动画实验室
 ```
 
-主程序采用 Swift、AppKit 和 SwiftUI。参见 [代码地图和测试说明](CONTRIBUTING.md)、[动画实验室](动画实验室/使用说明.md) 和 [版本记录](CHANGELOG.md)。[12 组语义评估](docs/evaluation.md) 列出了成功和退步的样例，仅评估提示词改写。
+主程序采用 Swift、AppKit 和 SwiftUI。参见 [代码地图和测试说明](CONTRIBUTING.md)、[动画实验室](动画实验室/使用说明.md) 和 [版本记录](CHANGELOG.md)。[3.6 的 12 组语义评估](docs/evaluation.md)只评估提示词改写。[4.0 的 12 组真实对照](docs/v4/真实对照.md)还评估实际回答。运行 `bash test.sh replay` 可分开回放这两组固定改写，不会请求新答案或重新打分。

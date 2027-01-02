@@ -29,15 +29,44 @@ bash test.sh lab
 
 ```bash
 bash test.sh semantic      # 语义保留和原文隔离
-bash test.sh replay        # 回放 12 个固定候选
+bash test.sh replay        # 分别回放 3.6 和 4.0 各 12 组固定改写
+python3 Tests/RetryEntryChecks.py  # 24 组入口与正文及 10 组重试时效，无网络
+bash Tests/loopback.sh     # 仅在本机检查 HTTP、复核、重试范围、工作台确认与异常处理
 bash test.sh interaction   # 悬停、拖动和模拟输入框
 bash test.sh deck          # 单次设置和上文选择
+bash test.sh sheet         # 可选，需要 Mac 图形会话，离屏测试 7 条弹窗操作
 ```
 
 - `core` 还包括 `check`、`quality` 和 `focus`。`ui` 还包括 `mist`、`placement`、`views`。原有 `Tests/*.sh` 是相应分组的便捷入口。
-- 测试构建定义 `QINGGAI_TEST`，关闭主程序入口和真实改写请求。固定样例在 `Tests/*.json`。请勿用日常聊天替换测试样本。
+- 测试构建定义 `QINGGAI_TEST`，关闭主程序入口和真实改写请求。固定样例在 `Tests/*.json`。新检查见 [AnswerBoundaryChecks](Tests/AnswerBoundaryChecks.swift)，包含身份、计价口径、留空与提示适用范围的正反例。请勿用日常聊天替换测试样本。
 - 默认清理临时文件。如需保留演示图，使用 `QINGGAI_TEST_OUTPUT="$PWD/shots" bash test.sh ui`，输出目录须尚未创建。发布前逐张检查，避免带入设置或真实消息。
 - GitHub 的 macOS 检查构建主应用、验证签名、运行核心离线测试并构建动画实验室。修改交互时请另外在本机运行 `bash test.sh ui`。
+
+## 复现 Build 27 的本机对照
+
+从公开仓库可以直接运行 `bash test.sh replay` 回放固定样本，或用 `bash Tests/performance.sh` 测量当前版本。
+
+以下跨版本对照仅供持有 Build 26 源码快照和对应虚构样本归档的维护者使用。这两份材料不随仓库或安装包分发。4.0.3 标签无法替代 Build 26。
+
+```bash
+bash Tests/replay-candidates.sh "$BUILD26" "$ARCHIVE26" > replay.json
+bash Tests/performance.sh "$BUILD26"
+```
+
+- 重放脚本核对归档和基线核心文件的 SHA-256。缺任一复核回包的项目不进入最终文字比较。这里只重放本机流程。两份另行请求的补测不属于历史重放。
+- 搜索基准在项目根目录单独运行，使用测试构建和内存虚构记录。后续查询与每次重新处理相同记录的做法对照，两组期望命中顺序必须一致。耗时不作为通过条件。
+
+```bash
+(
+  set -eu
+  tempdir="$(mktemp -d)"
+  trap 'rm -rf "$tempdir"' EXIT
+  swiftc -swift-version 5 -D QINGGAI_TEST -parse-as-library -whole-module-optimization -O Sources/*.swift Tests/SearchBenchmark.swift -o "$tempdir/search"
+  for run in 1 2 3 4 5; do "$tempdir/search"; done
+)
+```
+
+- [本轮记录](docs/v4/Build27.md)说明了用例范围、计数、性能与尚未验证的真实操作。应用启动、回环和实际回答需分开评价。
 
 ## 提交前
 

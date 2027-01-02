@@ -69,14 +69,33 @@ enum Engine {
             \(plan.guidance(useProfile: guide.preferences && guide.frozenProfile==nil))
             \(guide.instructions(plan))
             """
-        if Fit.contains(draft, "只用|只能用|仅用|仅限|只允许") {
-            sys += "\n只用指定材料时，把排除额外工具、辅料和隐含依赖写进可行性要求；避免附加会突破限制的做法。"
+        let editable = RequestText.visible(source.masked)
+        if Fit.contains(editable, "只用|只能用|仅用|仅限|只允许")
+            && !Fit.contains(editable, #"(?:只用|只能用|仅用|仅限|只允许)(?:使用)?(?:中文|英文|英语|汉语|日语|德语|法语|简体|繁体)"#)
+        {
+            sys +=
+                "\n若限定动手活动可用的材料，紧接原限制补明“每一步都无需其他工具或辅料”。若限定动作可用的身体部位，写明“每个动作仅靠指定部位完成，无需其他部位或物品配合”。按已有时长安排步骤。其他类型不加这些限制。"
         }
-        if Fit.contains(draft, "安排|布局|种植|规划|设计") && !plan.intent.brief {
+        if plan.intent.tasks.contains(.edit)
+            && (Fit.contains(RequestText.split(editable).0, "保留原意|保持原意|原意不变")
+                || Fit.contains(editable, "不改(?:变)?原意|不改变意思"))
+        {
+            sys += "\n保留原意的润色请求，请把“约束强度不变”融入原有保留要求，避免添加解释或假设。"
+        }
+        if Fit.contains(editable, "安排|布局|种植|规划|设计") && !plan.intent.brief {
             sys += "\n设计或安排任务优先说明已知限制、可行布局或实施顺序和必要取舍，优先利用现有信息给出有用答案。无关细节不追问。"
         }
-        if BlankFields(RequestText.visible(source.masked)).active {
-            sys += "\n留空是一项明确要求。原样写出留空的字段和指令，要求最终回答在该字段后保持空白，不填待定等占位文字，不要求对方追问。"
+        if !RequestChecks.statedTerms(editable).isEmpty {
+            sys += "\n保留原稿已注明的计价条件，疑问、假设和备选项保持原意。若要求核对金额，区分已知条件和待核实的计算，不把已注明的条件另列为疑问，不假设差额原因。"
+        }
+        if BlankFields(editable, history: history).active {
+            sys += "\n留空是一项明确要求。在改写稿中逐一写明指定字段留空，紧接着补明“仅保留栏名，不加文字、横线或其他占位符”。保留用户另定的格式和其他未定项，不追问空栏。"
+            if history.count > 0 {
+                sys += "\n逐字沿用空栏名称和留空要求，不索取空栏的值。对于用户尚未确认的事项，只保留未定状态，不能举出或沿用助手提议的值。"
+            }
+            if review != nil {
+                sys += "\n复核时，即便保持空白也要保留字段本身。逐个核对原稿指定的空栏仍在，漏掉字段的修订不可用。"
+            }
         }
         if history.count > 0 {
             let index = TaskIndex(history).map
@@ -96,6 +115,16 @@ enum Engine {
             if history.count > 0 {
                 sys +=
                     "\n追问只补核心对象、确切选项和仍有效的限制。以最新纠正为准，不把猜测和建议写成事实，不复述历史。假设保持假设，非必要的旧数字和未采纳建议直接省略。指代不明原样保留。不得带入隐私、省略标记或其他话题。"
+            }
+            // Limit this instruction to history already chosen by the user or the context selector.
+            // Never fetch additional turns simply because the draft says "keep the rest".
+            if history.count > 0 && (plan.length.follow || ContextRules.continues(editable))
+                && Fit.contains(editable, "(?:其[他余]|别的)(?:要求|条件|内容)?(?:保持)?(?:不变|照旧)")
+                && history.turns.contains(where: {
+                    Fit.contains($0.assistant, "建议|可以|不妨|要不要|考虑|或许|比如|例如|拟在")
+                })
+            {
+                sys += "\n若上文有未采纳的附带建议，改写稿中把“其他要求不变”写清为“其他要求不变，未采纳的建议不写入”。只说这项边界，不列建议内容。明确选中的部分照常保留。"
             }
             if plan.length.follow {
                 sys +=
@@ -129,7 +158,11 @@ enum Engine {
                 let earlier_turns: [Turn]; let current_draft: String; let candidate: String?;
                 let check_turns: [String: [Int]]?
             }
-            let data = try JSONEncoder().encode(
+            // This JSON is itself a string in the outer request. Sorting only
+            // the outer object cannot stabilize preview, send and cache identity.
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(
                 Payload(
                     earlier_turns: history.turns, current_draft: source.masked, candidate: review,
                     check_turns: guide.isEmpty ? nil : guide))
@@ -175,6 +208,7 @@ enum Engine {
         speed: Speed = .smart, record: Bool = false, repeated: Bool = false,
         service: ModelService? = ServiceList.load().current,
         delivery supplied: Delivery? = nil, partial: PartialText? = nil,
+        beforeSend: (@MainActor @Sendable () throws -> Void)? = nil,
         onReview: (@MainActor @Sendable () -> Bool)? = nil
     ) async throws -> EditOutcome {
         #if QINGGAI_TEST
@@ -208,13 +242,18 @@ enum Engine {
                 try packet.validateSettings(reviewing: review != nil)
                 try Ledger.accept()
                 let key = try service.local ? "" : Vault.read(service)
+                let checkedTerms = Privacy.words
                 let req = try packet.request(id, key: key, second: review)
                 try Task.checkCancellation()
-                if review != nil {
-                    if await onReview?() == false { throw ReviewUnavailable() }
-                    try Task.checkCancellation()
-                    try packet.validateSettings(reviewing: true)
-                }
+                if review != nil, await onReview?() == false { throw ReviewUnavailable() }
+                try await beforeSend?()
+                try Task.checkCancellation()
+                // The UI may have changed the rules while the request was being built
+                // or while we yielded to the main actor. Discard that prepared body.
+                guard checkedTerms == Privacy.words else { throw Problem("敏感词已变化，请重新预览") }
+                try packet.validateSettings(reviewing: review != nil)
+                // The user may have lowered the budget during the main-actor callbacks.
+                try Ledger.accept()
                 do {
                     if record { Metrics.update { $0.calls += 1 } }
                     var usage: [String: Any]?
@@ -271,7 +310,7 @@ enum Engine {
         let source = Material(draft),
             plan = Plan.build(draft, style: style, speed: speed, history: history, repeated: repeated)
         let editable = RequestText.visible(source.masked)
-        let blanks = BlankFields(editable)
+        let blanks = BlankFields(editable, history: history)
         struct Candidate {
             let outcome: EditOutcome
             let length: Int, risk: Int, excess: Int, fallback: Bool
@@ -304,7 +343,7 @@ enum Engine {
             }
             let question = #"(?i)为什么|如何|多少|[?？]|什么|能否|请解释|\b(why|what|how|when|which|explain)\b"#
             let request =
-                #"(?i)请|帮我|告诉我|解释|分析|介绍|比较|说明|[?？]|什么|能否|多少|如何|为什么|怎样|是否|\b(explain|please|tell|describe|why|how|what|when|which)\b"#
+                #"(?i)请|帮我|告诉我|解释|分析|介绍|比较|说明|列明|列出|写明|给出|指出|[?？]|什么|能否|多少|如何|为什么|怎样|是否|\b(explain|please|tell|describe|why|how|what|when|which)\b"#
             if has(source.masked, question) && !has(body, request)
                 && has(body, #"(?i)因为|答案|原因是|等于|所以|^是的|^不可以|^可以[，。]|^不能|^no[, .]|^yes[, .]|\bbecause\b"#)
             {
@@ -316,6 +355,16 @@ enum Engine {
                 return nil
             }
             let old = editable, new = RequestText.visible(body)
+            if RequestChecks.lostStatedTerm(old, new) {
+                return Candidate(
+                    outcome: EditOutcome(text: draft, warnings: ["已写明的计价口径可能被改变，已保留原稿"], decision: "原稿"),
+                    length: original.length, risk: 0, excess: 0, fallback: false)
+            }
+            if RequestChecks.changedRole(old, new) {
+                return Candidate(
+                    outcome: EditOutcome(text: draft, warnings: ["未确认的身份被改成了明确表述，已保留原稿"], decision: "原稿"),
+                    length: original.length, risk: 0, excess: 0, fallback: false)
+            }
             if blanks.lost(in: new) {
                 return Candidate(
                     outcome: EditOutcome(text: draft, warnings: ["留空要求可能被改变，已保留原稿"], decision: "原稿"),

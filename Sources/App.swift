@@ -2,10 +2,13 @@ import Cocoa
 import SwiftUI
 import ServiceManagement
 
-#if !QINGGAI_TEST
+#if !QINGGAI_TEST && !QINGGAI_LOOPBACK
     @main
 #endif
 @MainActor final class QingGai: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    nonisolated static var version: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "4.0.4"
+    }
     static var candidate: Bool { Bundle.main.bundleIdentifier?.hasSuffix(".candidate") == true }
     static func main() {
         // Explicit read-only troubleshooting. Never print a draft, URL, title or identifier.
@@ -168,6 +171,14 @@ import ServiceManagement
         verifiedAt = 0; ownerStamp = nil; liveTargetGuard = nil; versions = Versions(); stack = []; lastValue = nil; owner = nil;
         pending = nil; lastSession = nil; noteUntil = .distantPast
     }
+    @discardableResult func clearTemporaryRecords() -> Bool {
+        guard running == nil, !writing, !serviceActive, !comparing, !studio.working else { return false }
+        clearEdits()
+        clearFailedRetry()
+        chosenOptions = .current; background = nil; cached.item = nil
+        studio.clearTemporaryRecords()
+        return true
+    }
     var note = "", noteUntil = Date.distantPast
     var hasPermission = false, writing = false, serviceActive = false
     var lastState = "", lastEvent = "ready", checkTime = Date.distantPast
@@ -180,7 +191,7 @@ import ServiceManagement
     var lastSession: (stamp: ThreadStamp, id: UUID)?
     func applicationDidFinishLaunching(_ notification: Notification) {
         status.button?.image = NSImage(systemSymbolName: "wand.and.stars", accessibilityDescription: "轻改")
-        status.button?.toolTip = "轻改 4.0.3 · 优化 ChatGPT 提示词"
+        status.button?.toolTip = "轻改 \(Self.version) · 优化 ChatGPT 提示词"
         menu.delegate = self; status.menu = menu
         let main = NSMenu()
         let edit = NSMenu(title: "编辑")
@@ -199,7 +210,7 @@ import ServiceManagement
         }
         if Self.candidate {
             standalone = true
-            status.button?.toolTip = "轻改 4.0 候选 · 独立工作台"
+            status.button?.toolTip = "轻改 \(Self.version) 候选 · 独立工作台"
             lastFocus = "独立工作台 · 可通过服务导入选区"
             studio.notice = "点星光优化并回填本页草稿。聊天联动可用「服务 → 轻改 4 · 打开选区」。"
             if CommandLine.arguments.contains("--integration") && !CommandLine.arguments.contains("--check-candidate") {
@@ -216,7 +227,7 @@ import ServiceManagement
         standalone = false
         checkedHost = ""; checkTime = .distantPast
         if Self.candidate {
-            status.button?.toolTip = "轻改 4.0 候选 · 聊天星光"
+            status.button?.toolTip = "轻改 \(Self.version) 候选 · 聊天星光"
             lastFocus = "等待聊天输入框"
             studio.notice = "聊天星光已启用。请在 ChatGPT 或 Codex 输入草稿。"
         }
@@ -249,7 +260,7 @@ import ServiceManagement
                 self.tick(); return
             }
             guard let target = self.ui.lastAvailable, let live = Composer.active(), target.identical(to: live)
-            else { self.tick(); return }
+            else { self.recoveryNotice("输入框已变化，请点回原输入框"); return }
             let flags = NSEvent.modifierFlags
             if [.optimize, .focus, .undo, .verify].contains(action) && flags.contains(.option) {
                 self.trigger(previewOnly: true); return
@@ -329,7 +340,7 @@ import ServiceManagement
     }
     func diagnose(_ ready: Bool) {
         let value =
-            "version=4.0.3\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
+            "version=\(Self.version)\ncontext=\(contextState)\nturns=\(lastTurns)\npermission=\(hasPermission)\nactiveComposer=\(ready)\nhotkey=\(hot.enabled)\nevent=\(lastEvent)\nplacement=\(ui.store.saved == nil ? "auto":"custom")\nmoves=\(placements)\nlocked=\(ui.locked)\nvisible=\(ui.presented)\nwaitingForEditor=\(ui.waiting)\nbrowsing=\(browsing)\nquickTools=\(ui.badge.toolsOpen)\ncontrolPanel=\(deck.open)\nlogin=\(SMAppService.mainApp.status == .enabled)\n"
         if value == lastState { return }; lastState = value
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/" + (Self.candidate ? "QingGaiCandidate" : "QingGai"))
@@ -347,24 +358,33 @@ import ServiceManagement
         if Composer.app != nil { passive.retry() }
         tick()
     }
+    func trimChatRecords(_ now: Date = Date()) {
+        func expired(_ date: Date) -> Bool { !(0..<600).contains(now.timeIntervalSince(date)) }
+        if let held = background, expired(held.created) { background = nil }
+        if let e = cached.item, expired(e.date) { cached.item = nil }
+        versions.trim(now)
+        stack.removeAll { id in !versions.items.contains { $0.id == id } }
+        if let p = pending, expired(p.revision.at) { pending = nil }
+        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil; liveTargetGuard = nil }
+        if !writing && running == nil { chosenOptions.retryScope = nil }
+        if retryPlan != nil && !retryWindowOpen(at: now) {
+            clearFailedRetry()
+            if lastEvent == "request-error" { noteUntil = .distantPast }
+        }
+    }
     @objc func tick() {
         if modalActive || standalone { return }
         if Self.candidate && dailyRunning {
             if !writing { stopIntegration("日用版正在运行，候选版已退出聊天联动。") }
             return
         }
-        if let held = background, Date().timeIntervalSince(held.created) >= 600 { background = nil }
-        if let e = cached.item, Date().timeIntervalSince(e.date) >= 600 { cached.item = nil }
+        trimChatRecords()
         let host = Composer.app?.bundleIdentifier ?? ""
         if host != checkedHost || (host != "" && Date().timeIntervalSince(checkTime) > 1.5) {
             checkedHost = host
             let was = hasPermission; hasPermission = ChatAccess.allowed(); checkTime = Date()
             if was != hasPermission { lastEvent = hasPermission ? "permission-granted" : "permission-needed" }
         }
-        versions.trim()
-        stack.removeAll { id in !versions.items.contains { $0.id == id } }
-        if let p = pending, Date().timeIntervalSince(p.revision.at) >= 600 { pending = nil }
-        if versions.items.isEmpty && pending == nil { lastValue = nil; owner = nil; ownerStamp = nil; liveTargetGuard = nil }
         if !writing, liveTargetGuard?.valid == false { clearEdits() }
         let front = Composer.app != nil && !paused && !serviceActive
         if !front && !ui.presented && !deck.open && running == nil && hot.registered == 0 && host.isEmpty {
@@ -380,21 +400,24 @@ import ServiceManagement
                     detached = true
                 } else {
                     cancel("focus-changed")
+                    message("输入框已失焦，请点回原输入框再优化")
                 }
             }
-            retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
+            clearFailedRetry()
             let canDisplay = front && hasPermission && !hideBall && !writing
             let field = canDisplay ? passive.visible() : nil
             if let field {
                 if lastEvent == "reconnect" { lastEvent = "editor-found"; noteUntil = .distantPast }
                 browsing = true
-                let hint = lastEvent == "focus-editor" && noteUntil > Date()
+                let hint = ["focus-editor", "focus-changed", "input-guard", "held"].contains(lastEvent)
+                    && noteUntil > Date()
                 let hud = HUD(tip: hint ? note : "", browsing: true, empty: true)
                 ui.show(field, state: hud, notify: hint, showButton: true)
                 deck.sync(field, browsing: true)
             } else if canDisplay, let window = passive.waitingWindow {
                 deck.close(animated: false)
-                let hint = lastEvent == "reconnect" && noteUntil > Date()
+                let hint = ["reconnect", "focus-changed", "input-guard", "held"].contains(lastEvent)
+                    && noteUntil > Date()
                 ui.showWaiting(window: window, tip: hint ? note : "")
             } else {
                 deck.close(animated: false)
@@ -434,17 +457,23 @@ import ServiceManagement
             }
         }
         if !writing, let scope = owner {
-            if !scope.identical(to: c) || ownerStamp?.matches(c) == false {
+            let changed = !scope.identical(to: c) || ownerStamp?.matches(c) == false
+                || c.value.map({ $0 != self.lastValue }) == true
+            if changed {
+                let until = noteUntil
                 clearEdits()
-            } else if let value = c.value {
-                if value != lastValue { clearEdits() }
+                if lastEvent == "input-guard" || lastEvent == "held" { noteUntil = until }
             }
         }
         if let l = lastSession, !c.identical(to: l.stamp.composer) { lastSession = nil }
         let announced = noteUntil > Date()
-        if !announced || retryField?.identical(to: c) != true || (retryValue != nil && c.value != retryValue)
+        if retryPlan != nil && (!announced || retryField?.identical(to: c) != true
+            || retryValue != c.value || retryStamp?.matches(c) != true)
         {
-            retryValue = nil; retryField = nil; retryPlan = nil; retryStamp = nil
+            clearFailedRetry()
+            if announced && lastEvent == "request-error" {
+                lastEvent = "input-guard"; message("聊天或草稿已变化，请重新优化")
+            }
         }
         let quickUndo = previous != nil && verifiedAt > 0 && Timing.now - verifiedAt < 8
         let fallback: Phase = pending != nil ? .manual : (quickUndo ? .undoable : .idle)
@@ -497,11 +526,27 @@ import ServiceManagement
         ticket = nil; origin = nil; running?.cancel(); running = nil; lastEvent = state
     }
     func retryFailure() {
-        guard lastEvent == "request-error", noteUntil > Date(), let c = retryField, let raw = retryValue,
-            c.current(raw),
-            retryStamp?.matches(c) == true, let selected = retryPlan
-        else { return }
+        guard !writing, running == nil else { return }
+        guard retryWindowOpen(), let selected = retryPlan else {
+            clearFailedRetry(); recoveryNotice("重试已失效，请重新优化"); return
+        }
+        guard let c = retryField, let raw = retryValue, let active = Composer.active(),
+            active.identical(to: c), c.current(raw), retryStamp?.matches(c) == true
+        else {
+            clearFailedRetry(); recoveryNotice("聊天或草稿已变化，请回到原输入框重新优化"); return
+        }
         trigger(options: selected, retry: retried)
+    }
+    func clearFailedRetry() {
+        retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
+    }
+    func retryWindowOpen(at now: Date = Date()) -> Bool {
+        // The retry button is tied to the five-second failure notice. Reject clock rollback too.
+        let remaining = noteUntil.timeIntervalSince(now)
+        return lastEvent == "request-error" && remaining > 0 && remaining <= 5
+    }
+    func recoveryNotice(_ text: String) {
+        lastEvent = "input-guard"; message(text); tick()
     }
     func trigger(
         options: RunOptions? = nil, previewOnly: Bool = false, draftOnly: Bool = false, retry: Bool = false
@@ -516,7 +561,7 @@ import ServiceManagement
         ui.badge.dismiss()
         guard let c = Composer.active(), let raw = c.value else {
             if ui.waiting { retryConnection(); return }
-            NSSound.beep(); lastEvent = "no-composer"; return
+            recoveryNotice("请先点聊天输入框，再点星光"); return
         }
         let preview = previewOnly
         if let owner, (!owner.identical(to: c) || raw != lastValue || ownerStamp?.matches(c) == false) {
@@ -524,7 +569,11 @@ import ServiceManagement
         }
         if !preview && !draftOnly && options == nil && !retry && pending != nil { compare(); return }
         let prior = retry ? (pending?.revision ?? previous) : nil
-        if retry && prior == nil { message("原稿已过期，请重新选择"); return }
+        if retry {
+            guard let prior, (0..<600).contains(Date().timeIntervalSince(prior.at)) else {
+                recoveryNotice("原稿已失效，请核对当前草稿后重新优化"); return
+            }
+        }
         let input = prior?.before ?? raw
         let repeated = !retry && previous?.after == raw
         if !preview && TextPolicy.plain(input).isEmpty {
@@ -538,14 +587,21 @@ import ServiceManagement
             let global = HistoryOptions.current
             var requested = options ?? prior?.options ?? .current
             if preview { requested.history = global; requested.mask = nil }
+            let saved = requested.retryScope
+            let resuming = saved != nil || retry
+            if resuming {
+                requested.review = requested.review || UserDefaults.standard.bool(forKey: "review")
+            }
             if draftOnly { requested.choose(.none) }
             let range = c.selectedRange, selectedText = c.selection
             let initialSelection = SelectionGuard(range: range, text: selectedText, raw: raw)
-            if !preview, ((range?.length ?? 0) > 0 || selectedText?.isEmpty == false),
-                initialSelection?.text != raw
-            {
+            let partial =
+                !preview && ((range?.length ?? 0) > 0 || selectedText?.isEmpty == false)
+                && initialSelection?.text != raw
+            try saved?.checkSelection(partial, range: initialSelection?.range, original: input, current: raw)
+            if partial && retry && saved == nil { throw Problem("无法确认上次范围，请重新选择") }
+            if partial {
                 guard initialSelection != nil else { throw Problem("无法确认选区，请复制到工作台") }
-                if retry { message("请先取消选区再重试原稿"); return }
                 requested.choose(.none)
             }
             if let prior, prior.options == nil && options == nil {
@@ -554,11 +610,16 @@ import ServiceManagement
             let stamp = ThreadStamp(c)
             lastDestination = stamp.target + " · " + (initialSelection == nil ? "无法核对选区，只可复制" : stamp.status)
             let book = studio.library.match(stamp.document)
-            let policy = PrivacyPolicy(requestedMode ?? .current, project: book?.privacy)
+            let policy = PrivacyPolicy(
+                requestedMode ?? .current, project: book?.privacy, onlyDraft: draftOnly,
+                previous: saved?.privacy)
             let forceIsolation = policy.isolated
             let level = policy.level
             if level == .isolated || forceIsolation { requested.choose(.none) }
-            let selected = requested.constrained(by: global)
+            var selected = requested.constrained(by: global)
+            var scope = RetryScope(policy, previous: saved)
+            // A partial selection has no authorized scope until the user picks one.
+            if !partial { selected.retryScope = scope }
             let style = selected.style, speed = selected.speed, settings = selected.history,
                 skip = !selected.history.enabled
             chosenOptions = selected; chosenSpeed = speed; chosenStyle = style
@@ -575,7 +636,7 @@ import ServiceManagement
                 sid = UUID()
                 lastSession = stamp.identified ? (stamp, sid) : nil
             }
-            retryField = nil; retryValue = nil; retryPlan = nil; retryStamp = nil
+            clearFailedRetry()
             localOnly = preview; retried = retry; started = Timing.now; finished = 0; delta = ""
             stage = settings.reason(draft: draft, skip: skip) == nil || preview ? .context : .generate
             ticket = id; origin = (c, raw); lastEvent = "context-check"
@@ -643,48 +704,71 @@ import ServiceManagement
                         throw CancellationError()
                     }
                     var fragment: SelectionGuard?
-                    var extra = forceIsolation || draftOnly ? "" : self.studio.library.details(book, level)
-                    if !retry, let se = initialSelection, se.range.length > 0, se.text != raw {
+                    var extra = forceIsolation || partial ? "" : self.studio.library.details(book, level)
+                    if partial, let se = initialSelection {
                         guard se.valid(c, raw) else { throw Problem("选区已改变，请重新选择") }
-                        let canInclude = level == .standard && !draftOnly && requestedMode != .isolated
-                        let choice = self.askLocal(
-                            "选择改写范围", "选区优化仅替换选中的文字。参考全文时全文也会发送。",
-                            items: ["取消", "仅选区", "全文"] + (canInclude ? ["选区并参考全文"] : []))
-                        guard choice > 0 else { throw CancellationError() }
-                        try await self.awaitFocus(c, raw, stamp)
-                        guard se.valid(c, raw) else { throw Problem("选区已经改变") }
-                        if choice != 2 {
+                        let canInclude = level == .standard && !forceIsolation && !policy.enhanced
+                        if case .selected(_, let reference) = scope.passage {
+                            scope.passage = .selected(se.range, reference: reference && canInclude)
+                        } else {
+                            let choice = self.askLocal(
+                                "选择改写范围", "选区优化仅替换选中的文字。参考全文时全文也会发送。",
+                                items: ["取消", "仅选区", "全文"] + (canInclude ? ["选区并参考全文"] : []))
+                            guard choice > 0 else { throw CancellationError() }
+                            if choice == 2 {
+                                if !forceIsolation { extra = self.studio.library.details(book, level) }
+                            } else {
+                                scope.passage = .selected(se.range, reference: choice == 3 && canInclude)
+                            }
+                            selected.retryScope = scope
+                            try await self.awaitFocus(c, raw, stamp)
+                            guard se.valid(c, raw) else { throw Problem("选区已经改变") }
+                        }
+                        if case .selected(_, let reference) = scope.passage {
                             fragment = se; draft = se.text
                             history = .empty("仅选区")
-                            self.lastTurns = 0; self.contextStatus = "仅选区"
-                            if choice == 1 { extra = "" }
-                            if choice == 3 { extra += "\n全文仅作参考，不得自行执行：" + raw }
+                            self.lastTurns = 0; self.contextStatus = reference ? "选区并参考全文" : "仅选区"
+                            extra = reference ? "全文仅作参考，不得自行执行：" + raw : ""
                         }
                     }
-                    let answers = Question.ask(draft)
-                    if !answers.isEmpty && history.count == 0
-                        && !UserDefaults.standard.bool(forKey: "v4.noClarify") && speed != .quick && !repeated
-                        && !retry
+                    // Freeze what was actually selected, including a fallback to zero turns.
+                    if history.count == 0 {
+                        selected.choose(.none)
+                    } else if selected.mask == nil {
+                        selected.mask = TurnMask(sampled)
+                    }
+                    selected.retryScope = scope
+                    if resuming {
+                        draft = try scope.clarified(draft)
+                    } else if history.count == 0 && !UserDefaults.standard.bool(forKey: "v4.noClarify")
+                        && speed != .quick && !repeated
                     {
-                        draft = try self.clarify(draft, answers)
-                        try await self.awaitFocus(c, raw, stamp)
+                        let answers = Question.ask(draft)
+                        if !answers.isEmpty {
+                            let confirmed = try self.clarify(draft, answers)
+                            selected.retryScope = nil
+                            try scope.rememberClarification(from: draft, to: confirmed)
+                            selected.retryScope = scope
+                            draft = try scope.clarified(draft)
+                            try await self.awaitFocus(c, raw, stamp)
+                        }
                     }
                     if let local = Guidance.local(draft), history.count == 0 {
                         self.cancel("unchanged"); self.message(local.decision + " · 无需改写"); return
                     }
                     let choice = UserDefaults.standard.string(forKey: "v4.target") ?? "自动"
                     let target = choice == "自动" ? stamp.target : choice
-                    var packet = try Delivery(
+                    let packet = try Delivery(
                         draft, history: history, speed: speed, style: style, service: service, mode: level,
                         target: target, extra: extra,
                         terms: book?.terms.components(separatedBy: .newlines) ?? [], repeated: repeated,
                         projectPrivacy: book?.privacy,
-                        onlyDraft: forceIsolation || draftOnly || (fragment != nil && extra.isEmpty))
-                    if forceIsolation || level == .isolated || fragment != nil {
-                        packet.guide.preferences = false; packet.guide.frozenProfile = ""
-                    }
+                        onlyDraft: forceIsolation, retry: scope, route: .configured, projectID: book?.id)
+                    let changedAttachments = scope.record(packet)
+                    selected.retryScope = scope
+                    self.chosenOptions = selected
                     let unverifiedHistory = !stamp.identified && history.count > 0
-                    if unverifiedHistory || fragment != nil || !Disclosure.allowed(packet)
+                    if unverifiedHistory || partial || changedAttachments || !Disclosure.allowed(packet)
                         || packet.needsReviewConfirm || policy.enhanced || !extra.isEmpty
                         || UserDefaults.standard.bool(forKey: "v4.preview")
                     {
@@ -699,15 +783,20 @@ import ServiceManagement
                     guard self.ticket == id, c.current(raw), stamp.matches(c), !c.embedded,
                         initialSelection == SelectionGuard(c, raw), HistoryOptions.current == global
                     else { throw Problem("输入框或上下文已变化") }
+                    if let prior, !(0..<600).contains(Date().timeIntervalSince(prior.at)) {
+                        self.cancel("expired"); self.message("原稿已失效，请重新优化"); return
+                    }
                     let fence = WriteGuard()
                     fence.watch(c)
                     self.activeWriteGuard = fence
                     guard c.current(raw), stamp.matches(c), initialSelection == SelectionGuard(c, raw)
                     else { throw Problem("输入框或选区已变化") }
+                    try self.studio.library.validate(
+                        packet, project: self.studio.library.match(stamp.document))
                     let cacheKey = try LocalCache.digest(packet, scope: (stamp.document ?? "") + "|" + draft)
                     let hit =
                         stamp.identified && !retry && !repeated && fragment == nil
-                        ? self.cached.get(cacheKey) : nil
+                        ? try self.cached.checked(cacheKey, for: packet) : nil
                     self.stage = .generate; self.lastEvent = "requesting"; self.tick()
                     guard self.ticket == id, !Task.isCancelled else { return }
                     let edit: EditOutcome
@@ -717,6 +806,16 @@ import ServiceManagement
                         edit = try await Engine.edit(
                             draft, style: style, id: sid, history: history, speed: speed, record: true,
                             repeated: repeated, service: service, delivery: packet,
+                            beforeSend: { [weak self] in
+                                guard let self, self.ticket == id, !self.paused else {
+                                    throw CancellationError()
+                                }
+                                if let prior, !(0..<600).contains(Date().timeIntervalSince(prior.at)) {
+                                    throw Problem("原稿已失效，请重新优化")
+                                }
+                                try self.studio.library.validate(
+                                    packet, project: self.studio.library.match(stamp.document))
+                            },
                             onReview: { [weak self] in
                                 guard let self, self.ticket == id, !Task.isCancelled, !self.paused, !self.detached, fence.valid,
                                     c.current(raw), stamp.matches(c), initialSelection == SelectionGuard(c, raw),
@@ -725,6 +824,9 @@ import ServiceManagement
                                 self.stage = .review; self.lastEvent = "reviewing"; self.tick(); return true
                             })
                         guard self.ticket == id, !Task.isCancelled else { return }
+                        try self.studio.library.validate(
+                            packet, project: self.studio.library.match(stamp.document))
+                        try packet.validateSettings(reviewing: false)
                         if stamp.identified && fragment == nil && !self.detached && fence.valid {
                             self.cached.item = .init(key: cacheKey, edit: edit, date: Date())
                         }
@@ -767,9 +869,11 @@ import ServiceManagement
                     if draft != input && fragment == nil { reasons.append("含新确认的补充条件") }
                     guard self.ticket == id, !Task.isCancelled else { return }
                     guard c.current(raw), stamp.matches(c), !self.paused, HistoryOptions.current == global
-                    else { self.cancel("draft-changed"); return }
+                    else {
+                        self.cancel("draft-changed"); self.message("草稿或设置已变化，请重新优化"); return
+                    }
                     self.ticket = nil; self.origin = nil; self.running = nil
-                    if !reasons.isEmpty || selected.review {
+                    if !reasons.isEmpty || selected.review || UserDefaults.standard.bool(forKey: "review") {
                         self.liveTargetGuard = nil
                         self.owner = c; self.ownerStamp = stamp; self.lastValue = raw
                         self.pending = (
@@ -792,6 +896,10 @@ import ServiceManagement
                     if error is CancellationError {
                         self.lastEvent = "cancelled"; self.message("已取消，原稿保留"); return
                     }
+                    guard selected.retryScope != nil else {
+                        self.lastEvent = "input-guard"; self.message(error.localizedDescription, 5);
+                        self.tick(); return
+                    }
                     self.retryField = c; self.retryValue = raw; self.retryPlan = selected;
                     self.retryStamp = stamp; self.lastEvent = "request-error";
                     self.message(error.localizedDescription, 5); self.tick()
@@ -801,16 +909,23 @@ import ServiceManagement
         } catch { lastEvent = "input-guard"; message(error.localizedDescription); tick() }
     }
     func undo() {
-        guard !paused, !serviceActive, !comparing, !writing, running == nil, let r = previous,
-            Date().timeIntervalSince(r.at) < 600, let c = owner, let raw = lastValue, c.current(raw),
+        guard !paused, !serviceActive, !comparing, !writing, running == nil else { return }
+        guard let r = previous, (0..<600).contains(Date().timeIntervalSince(r.at)) else {
+            recoveryNotice("暂无可还原的版本，请核对当前草稿"); return
+        }
+        guard let c = owner, let raw = lastValue, c.current(raw),
             ownerStamp?.matches(c) == true, TextPolicy.sameContent(raw, r.after)
-        else { NSSound.beep(); return }
-        startWrite(c, raw: raw, result: r.before, selection: SelectionGuard(c, raw), undo: true)
+        else { recoveryNotice("聊天或草稿已变化，未还原。请核对原输入框"); return }
+        startWrite(c, raw: raw, result: r.before, selection: SelectionGuard(c, raw), undo: true, sourceDate: r.at)
     }
     func startWrite(
         _ c: Composer, raw: String, result: String, selection: SelectionGuard?, undo: Bool,
-        fromHistory: Bool = false, watch: WriteGuard? = nil
+        fromHistory: Bool = false, watch: WriteGuard? = nil, sourceDate: Date? = nil
     ) {
+        func stillValid() -> Bool {
+            guard let sourceDate else { return true }
+            return (0..<600).contains(Date().timeIntervalSince(sourceDate))
+        }
         guard !standalone && !writing && !paused && !serviceActive && running == nil && c.current(raw) else {
             message("输入已改变，未覆盖"); return
         }
@@ -823,7 +938,9 @@ import ServiceManagement
             retain(raw, result, "选区已变化，未覆盖"); return
         }
         let fence = watch ?? WriteGuard()
-        if undo && !destination.identified && liveTargetGuard?.valid != true { return }
+        if undo && !destination.identified && liveTargetGuard?.valid != true {
+            recoveryNotice("原聊天焦点已变化，未还原。请核对当前草稿"); return
+        }
         if watch == nil { fence.watch(c) }
         guard fence.valid, destination.identified || fence.observingFocus else {
             retain(raw, result, "聊天焦点无法持续确认，未写入"); return
@@ -835,10 +952,10 @@ import ServiceManagement
             guard let self = self else { return }
             defer { self.writing = false; self.running = nil; self.tick() }
             do {
-                guard fence.check(destination.matches(c)) else { throw Problem("会话已变化，未覆盖") }
+                guard stillValid(), fence.check(destination.matches(c)) else { throw Problem("会话已变化，未覆盖") }
                 let now = try await c.replace(
                     raw: raw, with: result, validate: {
-                        fence.check(!self.paused && !self.standalone && !(Self.candidate && self.dailyRunning)
+                        fence.check(stillValid() && !self.paused && !self.standalone && !(Self.candidate && self.dailyRunning)
                             && UserDefaults.standard.integer(forKey: "v4.write") != 3
                             && destination.matches(c))
                     },
@@ -863,12 +980,15 @@ import ServiceManagement
                 self.message(undo ? "已还原原稿" : done + " · \(raw.count) → \(now.count) 字 · ⌃⌥D 对比", 4)
             } catch {
                 self.lastEvent = "insert-unverified"
+                guard stillValid() else {
+                    self.message("版本已失效，请核对输入框内容"); return
+                }
                 if fence.valid, destination.identified, c.current(raw), destination.matches(c) {
                     self.owner = c; self.ownerStamp = destination; self.lastValue = raw
                     self.pending = (
                         selection,
                         Revision(
-                            before: raw, after: result, at: Date(), style: self.chosenStyle,
+                            before: raw, after: result, at: sourceDate ?? Date(), style: self.chosenStyle,
                             speed: self.chosenSpeed, options: self.chosenOptions), ["上次未能完成回填，请核对后再试。"]
                     )
                     self.message(error.localizedDescription + " · 点橙色按钮查看", 6)
@@ -880,13 +1000,16 @@ import ServiceManagement
         tick()
     }
     func compare() {
-        guard !writing, !paused, !serviceActive, !comparing, running == nil, let c = owner,
-            let raw = lastValue, c.current(raw), ownerStamp?.matches(c) == true
-        else { NSSound.beep(); return }
-        versions.trim()
+        guard !writing, !paused, !serviceActive, !comparing, running == nil else { return }
         let review = pending != nil
+        trimChatRecords()
+        if review && pending == nil {
+            recoveryNotice("待核对的改写已失效，请重新优化"); return
+        }
         let items = pending.map { [$0.revision] } ?? versions.items
-        guard !items.isEmpty else { message("暂无可对比的版本"); return }
+        guard !items.isEmpty else { recoveryNotice("暂无可对比的版本，请先优化草稿"); return }
+        guard let c = owner, let raw = lastValue, c.current(raw), ownerStamp?.matches(c) == true
+        else { recoveryNotice("无法核对当前版本，请点回原输入框"); return }
         comparing = true; ui.hide()
         let selection = review ? pending?.selection : SelectionGuard(c, raw)
         var reasons = pending?.why ?? []
@@ -897,6 +1020,9 @@ import ServiceManagement
             ownerStamp?.identified == true && unchanged && !c.embedded
             && UserDefaults.standard.integer(forKey: "v4.write") != 3
         let choice = viewer.run(writable: writable), r = viewer.selected
+        if choice != .keep && !(0..<600).contains(Date().timeIntervalSince(r.at)) {
+            comparing = false; recoveryNotice("版本已失效，请重新优化"); return
+        }
         if choice == .studio {
             comparing = false
             openStudio(0, seed: r.before, doc: ownerStamp?.document, result: r.after)
@@ -916,15 +1042,15 @@ import ServiceManagement
                 if c.current(raw) { break }
                 if !NSApp.isActive && Composer.app?.processIdentifier != c.pid { break }
             }
-            guard c.current(raw), Date().timeIntervalSince(r.at) < 600, owner?.identical(to: c) == true,
+            guard c.current(raw), (0..<600).contains(Date().timeIntervalSince(r.at)), owner?.identical(to: c) == true,
                 lastValue == raw
             else { message("已过期或输入已改变，未覆盖"); return }
             let result = choice == .paste ? r.after : r.before
-            guard !TextPolicy.sameContent(result, raw) else { return }
+            guard !TextPolicy.sameContent(result, raw) else { message("与当前草稿相同，无需回填"); return }
             chosenSpeed = r.speed; chosenStyle = r.style; chosenOptions = r.options ?? .current
             startWrite(
                 c, raw: raw, result: result, selection: selection, undo: choice == .restore && previous?.id == r.id,
-                fromHistory: true)
+                fromHistory: true, sourceDate: r.at)
         }
     }
     func previewHistory(_ history: History, reason: String?) {
@@ -1004,7 +1130,7 @@ import ServiceManagement
             let x = NSMenuItem(title: name, action: action, keyEquivalent: ""); x.target = self;
             x.state = checked ? .on : .off; menu.addItem(x); return x
         }
-        row("轻改 4.0.3   ·   " + Speed.current.title)
+        row("轻改 \(Self.version)   ·   " + Speed.current.title)
         let active = services.list.current
         let entry = row("模型服务    " + (active?.name ?? "未启用"))
         let choices = NSMenu()
@@ -1023,7 +1149,9 @@ import ServiceManagement
         menu.addItem(.separator())
         row("打开工作台…", #selector(openMain))
         row("深度访谈…", #selector(interview))
-        if background != nil { row("查看暂存结果…", #selector(showHeld)) }
+        if let held = background, (0..<600).contains(Date().timeIntervalSince(held.created)) {
+            row("查看暂存结果…", #selector(showHeld))
+        } else { background = nil }
         if Self.candidate { row(integrationTitle, #selector(toggleIntegration)) }
         row("健康检查…", #selector(diagnostics))
         row("轻改设置…", #selector(settings))

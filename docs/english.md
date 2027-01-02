@@ -4,15 +4,21 @@
 
 QingGai is a native Swift menu bar app for the ChatGPT and Codex desktop composers on Apple silicon Macs. It rewrites a draft in place, lets you compare changes and undo a rewrite, and leaves sending to you. The interface is in Simplified Chinese.
 
-![The floating toolbar in dark mode](images/toolbar.png)
+![The default toolbar with Optimize, Interview and Context](v4/星光胶囊.png)
 
-## Download QingGai 4.0.3
+## New in [4.0.4 Build 27](v4/Build27.md)
 
-[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.3/QingGai-4.0.3-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.3)
+Press ⌘↩ in the workbench to keep your draft while you review a rewrite. The star can fill the draft after checks. When returning to a chat selection, verify the destination and paste manually with ⌘V within 60 seconds of copying. You can inspect the recipient, masked text and selected context before sending. Search records within the current project, adopt a reviewed result, revert a single change or undo that step. Earlier results retain their own comparison text and review notes.
 
-Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.3 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+QingGai rechecks the selected context, preferences, project rules, budget and recipients before sending a request or starting a review. Retries keep confirmed clarifications. It also checks for changes to unconfirmed roles, stated pricing terms and fields that must stay blank. The [Build 26 comparisons](v4/Build26.md) showed mixed results for downstream answers. Review important changes yourself.
 
-## New in 4.0.3
+## Download QingGai 4.0.4
+
+[Download the Apple silicon DMG](https://github.com/dapangzhou/QingGai/releases/download/v4.0.4/QingGai-4.0.4-arm64.dmg) · [Release notes and SHA-256](https://github.com/dapangzhou/QingGai/releases/tag/v4.0.4)
+
+Drag QingGai into Applications, eject the disk image and open the app from Applications. The build targets macOS 14 or later and uses ad hoc signing. It has no Apple notarization. macOS may block launch. Verify the source and review [Apple’s guidance](https://support.apple.com/en-us/102445) before proceeding. Version 4.0.4 includes 30 presets and three custom API options. Existing OpenCode Go profiles remain available. Follow steps 1–3 below to get started.
+
+## Earlier improvements in 4.0.3
 
 QingGai handles long streams faster and checks privacy and request limits again after preview. Redaction now covers overlapping contact fields. Unexpected tool calls, ambiguous replies and oversized responses leave the draft intact. In a local test with 4,000 chunks, median receive and decode time fell from 482 ms to 39 ms. This test excludes cloud inference. See the [Build 24 results](v4/Build24.md).
 
@@ -22,11 +28,11 @@ In a supported existing ChatGPT or Codex conversation, click the star once and k
 
 Choose **打开工作台** in the menu bar for a standalone editor, guided questions and change comparison. To import a selection without accessibility access, use **ChatGPT → Services → 轻改 · 打开选区**. Verify the selection and press ⌘V when you return to the chat.
 
-In both new and existing chats, the floating star may temporarily use the clipboard and restore its previous contents when possible. Check the result before sending. Changes to focus, selection or conversation can stop insertion. The preview uses separate settings and Keychain entries. Quit it before using the stable app.
+In both new and existing chats, the floating star may temporarily use the clipboard and restore its previous contents when possible. Check the result before sending. Changes to focus, selection or conversation can stop insertion. Candidate builds use separate settings, storage and Keychain entries. Quit them before using the stable app.
 
 ## If the star disappears in Codex
 
-Version 4.0.3 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If the star is waiting for the editor, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
+Version 4.0.4 reconnects when Codex briefly exposes only its window during startup or a reload. The star stays at its saved position or appears near the lower-right corner. If the star is waiting for the editor, wait for automatic recovery or click the star to retry. While waiting, QingGai does not read your draft, contact a model or paste text. Once the editor is available, click the star to focus it. Click again with a draft in the editor to start a rewrite.
 
 When upgrading, quit QingGai and back up the previous app before replacing it. You can keep your existing model profiles. macOS may ask you to confirm accessibility and Keychain access again.
 
@@ -48,8 +54,8 @@ The build uses ad hoc signing by default and refuses to overwrite an existing ap
 
 ## What leaves your Mac
 
-Option-click previews the selected context locally. Shift-click excludes history, preferences and project notes. A rewrite sends the processed draft, any selected context and applicable writing preferences to the selected API endpoint. Smart and Deep modes may send the first rewrite for a second pass. These calls use your selected provider account. Automatic filters can miss sensitive content. Insertion temporarily uses the system clipboard.
+Option-click previews context locally. Smart selection normally reads the last 20 loaded turns. For some follow-ups, it can read up to 60 loaded turns locally. It expands the search only if the nearest 20 have no match and includes at most five selected turns. Fixed limits are 1, 3, 5 or 10. The panel’s **仅草稿** excludes history but may still include preferences and matched project notes. Shift-click, the toolbar’s **仅草稿** and isolation exclude all three. Isolation still permits a cloud provider. A rewrite sends the processed draft, any selected context and applicable writing preferences to the selected API endpoint. Smart and Deep modes may send the first rewrite for a second pass. These calls use your selected provider account. Automatic filters can miss sensitive content. Insertion temporarily uses the system clipboard.
 
-Run `bash test.sh core` for offline checks, or `bash test.sh` for the full suite including graphical checks. No model key is needed for tests. The [evaluation](evaluation.md) describes a small set of synthetic cases and includes regressions.
+Run `bash test.sh core` for offline checks, or `bash test.sh` for the full suite including graphical checks. No model key is needed for tests. The [3.6 evaluation](evaluation.md) examines rewrites. The [4.0 trial](v4/真实对照.md) also evaluates answers. Replaying fixed rewrites offline does not measure new answers.
 
 This is an independent project with no official affiliation with OpenAI, OpenCode or DeepSeek.

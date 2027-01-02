@@ -199,7 +199,8 @@ private struct DeckButton: ButtonStyle {
                     }.foregroundStyle(accent).font(.system(size: 12, weight: .medium)).frame(height: 23)
                 }.disabled(state.browsing)
             } else {
-                Text("本次不引用聊天记录").font(.caption).foregroundStyle(.secondary).frame(height: 23)
+                Text("无聊天上文，可能带偏好和项目说明").font(.caption).foregroundStyle(.secondary).frame(height: 23)
+                    .help("Shift 点星光同时排除聊天上文、表达偏好和项目说明。")
             }
         }
     }

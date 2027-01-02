@@ -21,6 +21,11 @@
 !/Tests/
 /Tests/*
 !/Tests/*Checks.swift
+!/Tests/RetryEntryChecks.py
+!/Tests/RecordSearch.json
+!/Tests/ReplayCandidates.swift
+!/Tests/replay_summary.py
+!/Tests/SearchBenchmark.swift
 !/Tests/Views.swift
 !/Tests/SemanticReplay.swift
 !/Tests/AB35.json
@@ -78,4 +83,5 @@ DerivedData/
 xcuserdata/
 !/docs/v4/
 !/Tests/V4Trial.json
+!/Tests/V4Replay.json
 !/Tests/V4Trial.swift

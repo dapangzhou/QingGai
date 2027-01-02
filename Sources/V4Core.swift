@@ -64,15 +64,19 @@ enum PrivacyLevel: Int, CaseIterable, Sendable {
     }
 }
 // Local-only routing, isolation and redaction are cumulative, including across scopes.
-struct PrivacyPolicy {
+struct PrivacyPolicy: Equatable, Sendable {
     let level: PrivacyLevel
     let isolated: Bool
     let enhanced: Bool
-    init(_ requested: PrivacyLevel, project: Int?, onlyDraft: Bool = false, global: PrivacyLevel = .current) {
+    init(
+        _ requested: PrivacyLevel, project: Int?, onlyDraft: Bool = false,
+        global: PrivacyLevel = .current, previous: PrivacyPolicy? = nil
+    ) {
         let levels = [requested, global, PrivacyLevel(rawValue: project ?? -1) ?? .standard]
-        level = .resolve(requested, project: project, global: global)
-        isolated = onlyDraft || levels.contains(.isolated)
-        enhanced = levels.contains(.enhanced)
+        let current = PrivacyLevel.resolve(requested, project: project, global: global)
+        level = .resolve(current, project: nil, global: previous?.level ?? .standard)
+        isolated = onlyDraft || levels.contains(.isolated) || previous?.isolated == true
+        enhanced = levels.contains(.enhanced) || previous?.enhanced == true
     }
 }
 extension ModelService {
@@ -141,18 +145,31 @@ struct Envelope: Sendable {
     var masked: Bool { !originals.isEmpty }
 }
 struct Delivery: Sendable {
+    // App entry points re-resolve the selected route. Standalone fixtures and the
+    // explicitly selected evaluation model are not tied to the default model.
+    enum Route: Sendable { case configured, backup, explicit }
+    let confirmation = UUID()
+    private let route: Route
+    private let routing: Int
+    private let slot: String
+    private let profileFields: [Profile]
+    private let historyOptions: HistoryOptions
+    let selectedTurns: TurnMask
+    let projectID: UUID?
+    let projectPrivacy: Int?
     let main: ModelService, review: ModelService
-    var guide: Guidance
+    let guide: Guidance
+    let supplemental: String
     let mode: PrivacyLevel
     let privacy: PrivacyPolicy
     let blocked: [String]
     let envelope: Envelope
-    private let maskRequested: Bool
+    let maskRequested: Bool
     let history: History
     let speed: Speed
     let style: Style
     let cap: Int
-    var repeated: Bool
+    let repeated: Bool
     var needsReviewConfirm: Bool { cap > 1 && main != review }
     static func choose(_ available: ServiceList, _ selected: ModelService?, _ key: String) throws
         -> ModelService
@@ -169,19 +186,28 @@ struct Delivery: Sendable {
     init(
         _ draft: String, history: History = .empty("仅草稿"), speed: Speed, style: Style, service: ModelService?,
         mode: PrivacyLevel = .current, target: String = "通用", extra: String = "", terms: [String] = [],
-        repeated: Bool = false, forced: Bool = false, projectPrivacy: Int? = nil, onlyDraft: Bool = false
+        repeated: Bool = false, forced: Bool = false, projectPrivacy: Int? = nil, onlyDraft: Bool = false,
+        retry: RetryScope? = nil, route: Route = .explicit, projectID: UUID? = nil
     ) throws {
         let d = UserDefaults.standard
-        let policy = PrivacyPolicy(mode, project: projectPrivacy, onlyDraft: onlyDraft)
+        self.route = route
+        self.projectID = projectID
+        self.projectPrivacy = projectPrivacy
+        historyOptions = .current
+        let policy = PrivacyPolicy(
+            mode, project: projectPrivacy, onlyDraft: onlyDraft || retry?.selectedOnly == true,
+            previous: retry?.privacy)
         self.privacy = policy
         self.mode = policy.level; blocked = terms.filter { !$0.isEmpty }
-        let h = policy.isolated ? .empty("完全隔离") : history
+        let h =
+            policy.isolated ? History.empty("完全隔离") : retry?.hasSelection == true ? .empty("仅选区") : history
+        selectedTurns = TurnMask(h)
         // Fixed routes without preferences only need the plan for the outgoing masked body.
         lazy var plan = Plan.build(draft, style: style, speed: speed, history: h, repeated: repeated)
         self.speed = speed; self.style = style; self.repeated = repeated
         lazy var list = ServiceList.load()
-        let routing = d.integer(forKey: "v4.routing")
-        let slot =
+        routing = d.integer(forKey: "v4.routing")
+        slot =
             routing == 2
             ? (plan.complex || speed == .deep
                 ? "deep" : plan.depth == .preserve || speed == .quick ? "quick" : "smart")
@@ -191,14 +217,16 @@ struct Delivery: Sendable {
             ? {
                 guard let service else { throw Problem("请启用模型服务") }; return service
             }() : Self.choose(list, service, slot)
-        cap = speed == .quick || d.bool(forKey: "v4.single") || forced ? 1 : 2
+        cap = speed == .quick || d.bool(forKey: "v4.single") || retry?.single == true || forced ? 1 : 2
         review = try cap == 1 ? main : Self.choose(list, main, "review")
         for item in [main, review] {
             try item.validate()
             if policy.level == .local && !item.local { throw Problem("仅本机模式拒绝远程服务，请选择 127.0.0.1 本机配置") }
         }
-        let usePref = !policy.isolated && !policy.enhanced && !forced
-        var supplemental = usePref ? extra : ""
+        let canAttach = !policy.isolated && !policy.enhanced && !forced
+        let usePref = canAttach && retry?.hasSelection != true
+        profileFields = usePref ? Profile.selected(plan.style, analysis: plan.analysis) : []
+        var supplemental = canAttach ? extra : ""
         if !supplemental.isEmpty {
             guard !Privacy.secret(supplemental), !Privacy.restricted(supplemental) else {
                 throw Problem("附加信息包含敏感内容")
@@ -206,7 +234,8 @@ struct Delivery: Sendable {
             supplemental = Privacy.mask(supplemental)
         }
         let outgoing =
-            [draft, supplemental, usePref ? plan.profile : ""] + h.turns.flatMap { [$0.user, $0.assistant] }
+            [draft, canAttach ? extra : "", supplemental, usePref ? plan.profile : ""]
+            + h.turns.flatMap { [$0.user, $0.assistant] }
         guard !outgoing.contains(where: { Privacy.restricted($0, terms: terms.filter { !$0.isEmpty }) })
         else { throw Problem("命中项目保护词，未提交") }
         self.history =
@@ -215,12 +244,39 @@ struct Delivery: Sendable {
                 turns: h.turns.map {
                     Turn(user: Privacy.mask($0.user), assistant: Privacy.mask($0.assistant))
                 }, label: h.label) : h
-        maskRequested = policy.enhanced || d.bool(forKey: "v4.mask")
+        maskRequested = policy.enhanced || d.bool(forKey: "v4.mask") || retry?.mask == true
         envelope = try Envelope(TextPolicy.validate(draft), protect: maskRequested)
+        self.supplemental = supplemental
         guide = Guidance(
-            preferences: usePref, target: target, supplement: supplemental,
+            preferences: usePref, target: target,
+            supplement: supplemental + (envelope.masked ? "\n形如 ⟪隐私0⟫ 的每个标记必须原位、原样保留一次。" : ""),
             frozenProfile: usePref ? plan.profile : "")
-        if envelope.masked { guide.supplement += "\n形如 ⟪隐私0⟫ 的每个标记必须原位、原样保留一次。" }
+    }
+    func validateSupplement(_ extra: String) throws {
+        guard guide.preferences else { return }
+        guard !Privacy.restricted(extra), !Privacy.secret(extra),
+            Privacy.mask(extra).utf8.elementsEqual(supplemental.utf8)
+        else { throw Problem("项目要求或本机偏好已变化，请重新预览") }
+    }
+    private func checkRoute() throws {
+        guard route != .explicit else { return }
+        let list = ServiceList.load()
+        let error = Problem("模型服务或接收方已变化，请重新预览")
+        func same(_ a: ModelService, _ b: ModelService) -> Bool {
+            a.id == b.id && a.provider == b.provider && a.model.utf8.elementsEqual(b.model.utf8)
+                && a.address.utf8.elementsEqual(b.address.utf8)
+        }
+        let first: ModelService?
+        if route == .backup {
+            first = try Self.choose(list, nil, "backup")
+        } else {
+            guard routing == UserDefaults.standard.integer(forKey: "v4.routing") else { throw error }
+            first = try routing == 0 ? list.current : Self.choose(list, list.current, slot)
+        }
+        guard let first, same(first, main) else { throw error }
+        if cap > 1 {
+            guard same(try Self.choose(list, first, "review"), review) else { throw error }
+        }
     }
     func validateSettings(reviewing: Bool) throws {
         let defaults = UserDefaults.standard
@@ -233,6 +289,13 @@ struct Delivery: Sendable {
         if reviewing && (cap < 2 || defaults.bool(forKey: "v4.single")) {
             throw Problem("已限制为单次请求，不再复核")
         }
+        if history.count > 0 && (!historyOptions.enabled || historyOptions != .current) {
+            throw Problem("上文设置已变化，请重新预览")
+        }
+        guard !Privacy.restricted(supplemental),
+            Profile.matched(profileFields).utf8.elementsEqual((guide.frozenProfile ?? "").utf8)
+        else { throw Problem("偏好或保护词已变化，请重新预览") }
+        try checkRoute()
     }
     func request(_ id: UUID, key: String, second: String? = nil) throws -> URLRequest {
         try validateSettings(reviewing: second != nil)
@@ -433,16 +496,31 @@ struct Question: Identifiable, Equatable {
     static func ask(_ draft: String, deep: Bool = false, answers: [String: String] = [:]) -> [Question] {
         let x = Intent(draft)
         var q = [Question]()
-        func has(_ p: String) -> Bool { Fit.contains(draft, p) }
-        if has("买|选购|推荐.{0,6}(电脑|手机|相机|耳机)") {
+        let editable = RequestText.visible(Material(draft).masked)
+        let positive = RequestText.split(editable).0
+        // Decide what the user is asking for before checking for missing details.
+        // A topic mentioned in a quote, a prohibition or a definition is not a task.
+        let tasks = Fidelity.clauses(positive).filter {
+            !Fit.contains(
+                $0,
+                #"^(?:请|麻烦|帮我|请帮我|给我)?\s*(?:解释|介绍|定义|审阅|审核|核对|检查|点评|比较|对比|分析|翻译|润色)|什么意思|的含义|的概念|是什么|的区别|有何不同"#
+            )
+        }.joined(separator: "。")
+        func has(_ p: String) -> Bool { Fit.contains(editable, p) }
+        func asks(_ p: String) -> Bool { Fit.contains(tasks, p) }
+        if asks(
+            #"(?:^|。|想|打算|准备|计划|要|请|帮我|替我|给我|如何|怎么)\s*(?:购?买(?!方|家|卖|入|与|和)|选购|挑选)|推荐.{0,8}(?:电脑|手机|相机|耳机)|(?:购买|选购)建议"#
+        ) {
             if !has("用途|办公|游戏|编程|剪辑|摄影|日常|家用") { q.append(Question("最主要的用途？", ["日常使用", "办公", "创作", "游戏"])) }
             if !has("预算|不限价格|[0-9]+.{0,2}(元|块|万)") { q.append(Question("可接受的价格范围？", ["预算灵活", "先比较不同价位"])) }
         }
-        if has("(?i)ppt|演示文稿|幻灯片|做个方案|做一份方案") {
+        if asks(#"(?:做|制作|写|生成|创建|设计|整理成|改成|准备|输出|起草)[^。]{0,16}(?:ppt|演示文稿|幻灯片)|做个方案|做一份方案"#) {
             if x.size < 15 && !has("关于|主题|介绍|规划|汇报|项目|产品") { q.append(Question("主题是什么？", [])) }
             if !has("给|客户|汇报|课堂|观众|受众|同事") { q.append(Question("主要给谁看？", ["面向公众", "内部团队", "客户", "管理层"])) }
         }
-        if has("行程|旅行|旅游|攻略") && !has("几天|[一二三四五六七八九十0-9两]+[天日周]|周末|不限时") {
+        if asks(
+            #"(?:规划|安排|计划|准备|想去|打算|制定|设计|做|写)[^。]{0,18}(?:行程|旅行(?!箱)|旅游|攻略)|(?:行程|旅行|旅游)(?:安排|规划|计划|攻略|怎么安排)"#
+        ) && !has("几天|[一二三四五六七八九十0-9两]+[天日周]|周末|不限时") {
             q.append(Question("有多长时间？", ["一天", "两天", "一周", "时间灵活"]))
         }
         if x.biased && !x.fixed && has("一定|必然|肯定|证明") && !has("吗|是否|[?？]") {

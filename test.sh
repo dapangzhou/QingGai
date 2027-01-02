@@ -30,7 +30,7 @@ run_test() {
             "$binary" "$domain"
             "$binary" "$domain" --read
             ;;
-        InteractionChecks|DeckChecks|Views|StudioChecks)
+        InteractionChecks|DeckChecks|Views|StudioChecks|WorkbenchChecks)
             mkdir -p "$dir"
             "$binary" "$dir"
             ;;
@@ -47,17 +47,29 @@ run_group() {
             run_test UpgradeChecks "${core[@]}"
             run_test V4Checks "${core[@]}"
             run_test RevisionChecks "${core[@]}"
+            run_test AnswerBoundaryChecks "${core[@]}"
+            run_test IntentChecks "${core[@]}"
+            run_test GuardrailChecks "${core[@]}"
+            run_test ScopeChecks "${core[@]}"
+            run_test PathChecks "${core[@]}"
+            run_test EquivalenceChecks "${core[@]}"
+            run_test ComparisonChecks "${core[@]}" Sources/Comparison.swift
             run_test StreamChecks "${core[@]}"
             ;;
         quality) run_test QualityChecks "${core[@]}" ;;
         focus) run_test FocusChecks "${core[@]}" ;;
         semantic) run_test SemanticChecks "${core[@]}" ;;
-        replay) run_test SemanticReplay "${core[@]}" ;;
+        replay) run_test SemanticReplay "${core[@]}"; run_test V4ReplayChecks "${core[@]}" ;;
         mist) run_test MistChecks "${ui[@]}" ;;
         placement) run_test PlacementChecks "${ui[@]}" ;;
         interaction) run_test InteractionChecks "${ui[@]}" Sources/Playground.swift ;;
         deck) run_test WriteChecks Sources/*.swift; run_test DestinationChecks Sources/*.swift; run_test DeckChecks Sources/*.swift ;;
-        views) run_test Views Sources/*.swift; run_test StudioChecks Sources/*.swift ;;
+        views) run_test Views Sources/*.swift; run_test StudioChecks Sources/*.swift; run_test ConfirmationChecks Sources/*.swift
+            run_test RecordSearchChecks Sources/*.swift
+            run_test ReuseChecks Sources/*.swift
+            run_test PreviewActionChecks Sources/*.swift
+            run_test WorkbenchChecks Sources/*.swift ;;
+        sheet) run_test SheetChecks Sources/*.swift ;;
         lab)
             echo "==> MotionLab"
             swiftc "${flags[@]}" 动画实验室/Sources/*.swift 动画实验室/Tests/*.swift -o "$tmp/MotionLab"
@@ -66,7 +78,7 @@ run_group() {
         core) for group in check quality focus semantic replay; do run_group "$group"; done ;;
         ui) for group in mist placement interaction deck views; do run_group "$group"; done ;;
         all) run_group core; run_group ui; run_group lab ;;
-        *) echo "Usage: bash test.sh [all|core|ui|lab|check|quality|focus|semantic|replay|mist|placement|interaction|deck|views]" >&2; exit 2 ;;
+        *) echo "Usage: bash test.sh [all|core|ui|lab|check|quality|focus|semantic|replay|mist|placement|interaction|deck|views|sheet]" >&2; exit 2 ;;
     esac
 }
 run_group "${1:-all}"

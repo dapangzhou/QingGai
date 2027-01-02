@@ -9,12 +9,49 @@ import SwiftUI
             guard yes else { print("FAIL", name); exit(1) }
             count += 1
         }
+        let owner = QingGai()
+        let now = Date()
+        func sampleRevision(_ age: Double) -> Revision {
+            Revision(before: "旧稿", after: "新稿", at: now.addingTimeInterval(-age), style: .smart, speed: .smart)
+        }
+        for age in [-1.0, 0, 599, 600] {
+            let valid = age == 0 || age == 599
+            let item = sampleRevision(age)
+            var list = Versions()
+            list.add(item); list.trim(now)
+            check((list.items.first?.id == item.id) == valid, "版本时限 \(age)")
+            owner.versions.add(item); owner.stack = [item.id]
+            owner.pending = (nil, item, ["核对"])
+            owner.cached.item = .init(
+                key: Data(), edit: .init(text: "新稿", warnings: [], decision: "模拟"), date: item.at)
+            owner.trimChatRecords(now)
+            check((owner.previous?.id == item.id) == valid && owner.stack.isEmpty != valid, "还原时限 \(age)")
+            check((owner.pending != nil) == valid, "待核对时限 \(age)")
+            check((owner.cached.item != nil) == valid, "缓存时限 \(age)")
+            let held = HeldResult(before: "旧稿", after: "新稿", reason: "焦点变化")
+            owner.background = held
+            owner.trimChatRecords(held.created.addingTimeInterval(age))
+            check((owner.background != nil) == valid, "暂存时限 \(age)")
+            owner.clearEdits()
+        }
+        owner.lastEvent = "request-error"; owner.noteUntil = now.addingTimeInterval(5)
+        check(owner.retryWindowOpen(at: now), "刚失败可以重试")
+        check(!owner.retryWindowOpen(at: now.addingTimeInterval(-1)), "时间回拨不延长重试")
+        check(!owner.retryWindowOpen(at: now.addingTimeInterval(5)), "提示到期不重试")
+        owner.standalone = true // No host observation while checking empty-state feedback.
+        owner.undo()
+        check(owner.note.contains("还原"), "无可还原版本时给出提示")
+        owner.compare()
+        check(owner.note.contains("对比"), "无可对比版本时给出提示")
         let folder = URL(fileURLWithPath: CommandLine.arguments[1])
         let suite = "local.qinggai.decktests.\(UUID())"
         let d = UserDefaults(suiteName: suite)!
         defer { d.removePersistentDomain(forName: suite) }
         let m = ControlDeck()
         m.status.empty = false
+        m.undo(); check(m.hint.contains("还原"), "面板提示无可还原版本")
+        m.compare(); check(m.hint.contains("对比"), "面板提示无可对比版本")
+        m.hint = ""
         let light = RunOptions.load(d)
         m.plan = light
         let window = DeckWindow(

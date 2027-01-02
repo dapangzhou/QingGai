@@ -27,7 +27,7 @@ struct HeldResult {
 @MainActor extension QingGai {
     var health: [(String, String)] {
         let hosts = ChatAccess.installed.map { (ChatAccess.name($0) + " 控制权限", ChatAccess.allowed(host: $0) ? "可用" : "未确认") }
-        return [("版本", Self.candidate ? "4.0.3 · 候选" : "4.0.3")] + hosts + [
+        return [("版本", Self.version + (Self.candidate ? " · 候选" : ""))] + hosts + [
             ("输入框", lastFocus),
             ("上次目标检查", standalone ? "独立模式不回填" : lastDestination),
             ("上文", contextState), ("模型设置", services.list.current == nil ? "未启用" : "已选择配置"),
@@ -39,23 +39,25 @@ struct HeldResult {
     @objc func interview() { openStudio(1) }
     @objc func diagnostics() { openStudio(4) }
     @objc func showHeld() {
-        if let h = background, Date().timeIntervalSince(h.created) < 600, !studio.working {
-            openStudio(0, seed: h.before, result: h.after, note: h.reason)
-        } else {
-            message("结果已过期或工作台正在使用")
+        guard let h = background, (0..<600).contains(Date().timeIntervalSince(h.created)) else {
+            background = nil; message("暂存结果已过期，请重新优化"); return
         }
+        guard !studio.working, !studio.viewPreview else {
+            message("请先完成工作台任务，再查看暂存结果"); return
+        }
+        openStudio(0, seed: h.before, result: h.after, note: h.reason)
     }
     func openStudio(
         _ page: Int, seed: String? = nil, doc: String? = nil, result: String = "", note: String = "",
         context: History = .empty("独立工作台"), speed: Speed? = nil, link: SelectionLink? = nil
     ) {
-        if studio.working && seed != nil { message("请先完成工作台中的任务"); return }
+        if (studio.working || studio.viewPreview || studio.pending != nil) && seed != nil { message("请先完成工作台中的任务"); return }
         deck.close(animated: false)
         if let seed {
-            if (!studio.draft.isEmpty && studio.draft != seed)
-                || (!studio.text.isEmpty && studio.text != result)
-            {
-                let ask = NSAlert(); ask.messageText = "用选中的内容替换工作台草稿？"; ask.addButton(withTitle: "取消");
+            if studio.needsReplacement(seed, result: result) {
+                let ask = NSAlert(); ask.messageText = "替换当前草稿和结果？"
+                ask.informativeText = "当前访谈、调整要求和临时版本也会清空。"
+                ask.addButton(withTitle: "取消")
                 ask.addButton(withTitle: "替换")
                 guard ask.runModal().rawValue == 1001 else { return }
             }
@@ -68,6 +70,7 @@ struct HeldResult {
             }
             if !studio.policy.isolated { studio.references = context }
             if let speed { studio.speed = speed }
+            studio.attachHeldNote(note)
             studio.notice = note
         }
         if page == 2 || page == 3 { studio.library.unlock() }

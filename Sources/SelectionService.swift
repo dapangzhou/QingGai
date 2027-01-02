@@ -15,6 +15,11 @@ struct SelectionLink {
         self.source = source
         created = now
     }
+    func identifies(_ link: SelectionLink?) -> Bool {
+        guard let link else { return false }
+        return link.created == created && link.pid == pid && link.bundle == bundle
+            && link.source.utf8.elementsEqual(source.utf8)
+    }
     func validate(
         _ value: String, pid: pid_t, bundle: String,
         at now: TimeInterval = Date.timeIntervalSinceReferenceDate
@@ -52,9 +57,10 @@ struct SelectionReturn {
     }
 
     func optimizeAndReturn(_ packet: Delivery, beforeReturn: ((EditOutcome) -> Void)? = nil) {
-        guard canOfferReturn, packet.privacy.isolated, packet.history.count == 0 else {
+        guard studio.pending?.confirmation == packet.confirmation else { return }
+        guard canOfferReturn, studio.returningFromDraft, packet.privacy.isolated, packet.history.count == 0 else {
             studio.notice = "返回设置已变化，请重新预览"
-            studio.viewPreview = false; studio.pending = nil; studio.previewText = ""
+            studio.cancelPreview()
             return
         }
         guard let link = studio.link, let host = NSRunningApplication(processIdentifier: link.pid),
@@ -62,7 +68,7 @@ struct SelectionReturn {
             (0..<600).contains(Date.timeIntervalSinceReferenceDate - link.created)
         else {
             studio.notice = "来源应用已变化或选区已过期，请重新打开选区"
-            studio.viewPreview = false; studio.pending = nil; studio.previewText = ""
+            studio.cancelPreview()
             return
         }
         let ticket = SelectionReturn(
@@ -71,7 +77,7 @@ struct SelectionReturn {
         studio.run(packet) { [weak self] result in
             guard let self else { return }
             let preferences = UserDefaults.standard
-            guard
+            guard link.identifies(self.studio.link),
                 ticket.allowed(
                     scope: self.studio.scope, draft: self.studio.assembled,
                     output: result, clipboard: NSPasteboard.general.changeCount,
@@ -83,8 +89,7 @@ struct SelectionReturn {
                 self.studio.notice += " · 未自动复制，请在工作台核对"
                 return
             }
-            beforeReturn?(result)
-            self.copyAndReturn(result.text)
+            self.copyAndReturn(result.text, afterCopy: { beforeReturn?(result) })
         }
     }
 
@@ -106,7 +111,7 @@ struct SelectionReturn {
         returnClipboard = nil
     }
 
-    func copyAndReturn(_ result: String) {
+    func copyAndReturn(_ result: String, afterCopy: (() -> Void)? = nil) {
         guard !studio.working, !paused, !writing, running == nil, let link = studio.link,
             let host = NSRunningApplication(processIdentifier: link.pid), !host.isTerminated,
             let bundle = host.bundleIdentifier
@@ -117,6 +122,7 @@ struct SelectionReturn {
             let snapshot = try ClipboardSnapshot()
             try snapshot.place(result)
             returnClipboard = snapshot
+            afterCopy?()
             returnExpiry = Task { [weak self] in
                 do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
                 let restored = self?.returnClipboard?.stillOurs == true
@@ -125,7 +131,7 @@ struct SelectionReturn {
                     self?.studio.notice = restored ? "临时复制已到期，需粘贴请重新复制。" : "剪贴板已更新，已保留新内容。"
                 }
             }
-            studio.notice = "已临时复制 60 秒。核对聊天和选区后按 ⌘V，撤销用 ⌘Z。"
+            studio.notice = "已临时复制 60 秒。请核对聊天和选区后手动按 ⌘V，撤销用 ⌘Z。"
             if !host.activate() { studio.notice = "已临时复制 60 秒，请手动切回原窗口并核对选区。" }
         } catch { studio.notice = error.localizedDescription }
     }
